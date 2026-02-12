@@ -1,0 +1,201 @@
+import numpy as np
+import fdfd_benchmark_config as config
+
+try:
+    from fdfd_2D_solver import yee_grid
+except ImportError:
+    raise ImportError("The 'fdfd_2D_solver' library is missing. Please ensure it is in your Python path.")
+
+def denormalize(x_norm):
+    """Converts a normalized parameter vector to physical units."""
+    return np.array([config.RAW_BOUNDS[i][0] + val * (config.RAW_BOUNDS[i][1] - config.RAW_BOUNDS[i][0]) for i, val in enumerate(x_norm)])
+
+def get_solver_instance(x_norm, wavelength=None):
+    """
+    Creates and configures an FDFD solver instance for a given set of
+    normalized physical parameters.
+    """
+    x_phys = denormalize(np.array(x_norm))
+    params = dict(zip(config.PARAM_NAMES, x_phys))
+
+    # Common Material Logic
+    n3_real = config.SIM_CFG.get('n3_real', 0.1453)
+    n3_imag = config.SIM_CFG.get('n3_imag', 11.3587)
+    if 'material_selector' in params and 'materials_list' in config.SIM_CFG:
+        idx = int(np.floor(params['material_selector']))
+        idx = np.clip(idx, 0, len(config.SIM_CFG['materials_list']) - 1)
+        material = config.SIM_CFG['materials_list'][idx]
+        n3_real, n3_imag = material['real'], material['imag']
+    n3_complex = complex(n3_real, n3_imag)
+
+    if config.STRUCT_TYPE == 'rectangular':
+        w_wg = float(params.get('w_wg', 0.500))
+        h_si = float(params.get('h_si', 0.300))
+        h_spacer = float(params.get('h_spacer', 0.050))
+        h_metal = float(params.get('h_metal', 0.100))
+        nt = float(params.get('n_target', 2.5))
+
+        n_si = 3.47
+        n_sio2 = 1.444
+        n_air = 1.0
+        Lx, Ly = 2.0, 2.0
+
+        f_dict = [
+            {'type': 'rectangle', 'x1': -np.inf, 'x2': +np.inf, 'y1': -np.inf, 'y2': +np.inf, 'e_value_inside': n_air**2},
+            {'type': 'rectangle', 'x1': -np.inf, 'x2': +np.inf, 'y1': -np.inf, 'y2': 0.0, 'e_value_inside': n_sio2**2},
+            {'type': 'multilayer_rect', 'x0': 0.0, 'y0': 0.0, 'width': w_wg, 'layers': [
+                 {'height': h_si, 'e_value_inside': n_si**2},
+                 {'height': h_spacer, 'e_value_inside': n_sio2**2},
+                 {'height': h_metal, 'e_value_inside': n3_complex**2}
+            ]}
+        ]
+        geom_params = (w_wg, h_si, h_spacer, h_metal)
+
+    wl = wavelength if wavelength is not None else config.SIM_CFG.get('wavelength', 1.55)
+    N = config.SIM_CFG.get('N', 100)
+    
+    s = yee_grid(Nx=N, Ny=N, Dx=Lx/N, Dy=Ly/N, 
+                 calldicts=f_dict, xmin=-Lx/2, ymin=-Ly/2, 
+                 omega=2*np.pi*config.C0/wl, nmodes=config.SIM_CFG.get('nmodes', 3), ntarget=nt)
+                 
+    return s, geom_params
+
+def calculate_power_confinement(Y_solver, *geom_params):
+    """
+    Analyzes the fields from a solved instance to find the best mode and
+    calculate confinement, validity, and other metrics.
+    """
+    best_idx = 0
+    best_metric = -1.0
+    best_res = (0.0, 0.0, False) # conf, metric, is_valid
+
+    Dx, Dy = Y_solver.Dx, Y_solver.Dy
+    x = np.linspace(Y_solver.xmin, Y_solver.xmin + Y_solver.Nx * Dx, Y_solver.Nx)
+    y = np.linspace(Y_solver.ymin, Y_solver.ymin + Y_solver.Ny * Dy, Y_solver.Ny)
+
+    if config.STRUCT_TYPE == 'rectangular':
+        w_wg, h_si, h_spacer, h_metal = geom_params
+        X, Y = np.meshgrid(x, y, indexing='ij')
+        
+        y_s_min = 0.0 + h_si
+        y_s_max = y_s_min + h_spacer
+        x_min = -w_wg / 2.0
+        x_max = w_wg / 2.0
+        
+        mask_target = (X >= x_min) & (X <= x_max) & (Y >= y_s_min) & (Y <= y_s_max)
+        mask_core = (X >= x_min) & (X <= x_max) & (Y >= 0) & (Y <= h_si)
+        mask_clad = (Y < 0)
+        mask_edge = (Y > (h_si + h_spacer + h_metal + 0.2))
+
+    # Iterate over all modes to find the best one
+    for m in range(Y_solver.nmodes):
+        try:
+            E_sq = np.abs(Y_solver.norm_e_calc[m, :, :])**2
+            P_tot = np.sum(E_sq) * Dx * Dy
+            if P_tot == 0 or np.isnan(P_tot): continue
+
+            conf = np.sum(E_sq[mask_target]) * Dx * Dy / P_tot
+            
+            if True: # Rectangular Logic
+                I_target_max = np.max(E_sq[mask_target]) if np.any(mask_target) else 0.0
+                I_core_max = np.max(E_sq[mask_core]) if np.any(mask_core) else 0.0
+                
+                is_valid = I_target_max > I_core_max
+                metric = conf
+                selection_score = conf + (10.0 if is_valid else 0.0)
+
+            if selection_score > best_metric:
+                best_metric = selection_score
+                best_idx = m
+                best_res = (conf, metric, is_valid)
+        except: continue
+
+    return best_res[0], best_res[1], best_res[2], best_idx
+
+def calculate_gvd(x_norm, center_lambda_um):
+    """Calculates Group Velocity Dispersion (GVD) in ps/(nm*km)."""
+    delta_um = 0.001 # 1 nm step
+    lambdas = [center_lambda_um - delta_um, center_lambda_um, center_lambda_um + delta_um]
+    neffs = []
+    
+    for l in lambdas:
+        s, radii = get_solver_instance(x_norm, wavelength=l)
+        if s is None: return 0.0
+        try:
+            s.solve()
+            # Use the robust mode selector to track the correct mode
+            *_, best_mode = calculate_power_confinement(s, *radii)
+            neffs.append(np.real(s.neff_q[best_mode]))
+        except:
+            return 0.0
+            
+    if len(neffs) < 3: return 0.0
+
+    delta_m = delta_um * 1e-6
+    d2n_dl2 = (neffs[2] - 2*neffs[1] + neffs[0]) / (delta_m**2)
+    
+    l_m = center_lambda_um * 1e-6
+    D_si = -(l_m / config.C0) * d2n_dl2
+    
+    return D_si * 1e6 # Convert s/m^2 to ps/(nm*km)
+
+def calculate_gamma_vectorial(Y_solver, mode_idx, geom_params, wavelength_um):
+    """
+    Calculates the vectorial nonlinear coefficient gamma.
+    """
+    w_m = wavelength_um * 1e-6
+    k0 = 2 * np.pi / w_m
+    mu0 = 4 * np.pi * 1e-7
+    eps0 = 8.8541878128e-12
+    eps0_div_mu0 = eps0 / mu0
+
+    Dx_m, Dy_m = Y_solver.Dx * 1e-6, Y_solver.Dy * 1e-6
+    x = np.linspace(Y_solver.xmin, Y_solver.xmin + Y_solver.Nx * Y_solver.Dx, Y_solver.Nx)
+    y = np.linspace(Y_solver.ymin, Y_solver.ymin + Y_solver.Ny * Y_solver.Dy, Y_solver.Ny)
+    X, Y_grid = np.meshgrid(x, y, indexing='ij')
+
+    # Reconstruct n(x,y) and n2(x,y) grids
+    n_real_grid = np.ones_like(X) * 1.0
+    n2_grid = np.zeros_like(X)
+    rho_grid = np.ones_like(X) * 1.0
+
+    if True:
+        w_wg, h_si, h_spacer, h_metal = geom_params
+        n_si = 3.47
+        n_sio2 = 1.444
+        n_metal_real = config.SIM_CFG.get('n3_real', 0.1453)
+
+        n_real_grid[Y_grid < 0] = n_sio2
+        mask_si = (X >= -w_wg/2) & (X <= w_wg/2) & (Y_grid >= 0) & (Y_grid < h_si)
+        n_real_grid[mask_si] = n_si
+        n2_grid[mask_si] = config.SIM_CFG.get('n2_si', 4.5e-18)
+        rho_grid[mask_si] = config.SIM_CFG.get('rho_si', 1.27)
+        mask_spacer = (X >= -w_wg/2) & (X <= w_wg/2) & (Y_grid >= h_si) & (Y_grid < h_si + h_spacer)
+        n_real_grid[mask_spacer] = n_sio2
+        mask_metal = (X >= -w_wg/2) & (X <= w_wg/2) & (Y_grid >= h_si + h_spacer) & (Y_grid < h_si + h_spacer + h_metal)
+        n_real_grid[mask_metal] = n_metal_real
+    
+    n_sq_grid = n_real_grid**2
+
+    # Get Fields
+    Ex, Ey, Ez = Y_solver.ex_calc[mode_idx], Y_solver.ey_calc[mode_idx], Y_solver.ez_calc[mode_idx]
+    Hx, Hy = Y_solver.hx[mode_idx], Y_solver.hy[mode_idx]
+
+    # Denominator
+    Sz_complex = Ex * np.conj(Hy) - Ey * np.conj(Hx)
+    integral_Sz_complex = np.sum(Sz_complex) * Dx_m * Dy_m
+    denominator = np.abs(integral_Sz_complex)**2
+    if denominator < 1e-60: return 0.0
+
+    # Numerator
+    E_sq_abs = np.abs(Ex)**2 + np.abs(Ey)**2 + np.abs(Ez)**2
+    E_fourth_abs = E_sq_abs**2
+    E_dot_E = Ex**2 + Ey**2 + Ez**2
+    E_dot_E_term = np.real(E_dot_E * np.conj(E_dot_E))
+    sum_E_j_fourth = np.abs(Ex)**4 + np.abs(Ey)**4 + np.abs(Ez)**4
+
+    integrand_num = n_sq_grid * n2_grid * (rho_grid * (2*E_fourth_abs + E_dot_E_term)/3.0 + (1-rho_grid)*sum_E_j_fourth)
+    numerator = np.sum(integrand_num) * Dx_m * Dy_m
+
+    gamma = k0 * eps0_div_mu0 * numerator / denominator
+    return gamma

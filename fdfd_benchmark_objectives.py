@@ -1,0 +1,114 @@
+import numpy as np
+import fdfd_benchmark_config as config
+import fdfd_benchmark_simulation as simulation
+
+# --- State variables for optimization history ---
+history_dict = {} 
+convergence_history = []
+
+
+def objective_standard_logic(x_norm):
+    """
+    Calculates the objective cost (to be minimized) for the standard case.
+    A high-quality, valid solution will typically have a NEGATIVE cost.
+    An invalid solution will have a large POSITIVE cost.
+    """
+    # 1. Enforce Bounds
+    if np.any(np.array(x_norm) < 0) or np.any(np.array(x_norm) > 1):
+        return 1e6
+
+    s, radii = simulation.get_solver_instance(x_norm)
+    if s is None: return 1e6
+    
+    try:
+        s.solve()
+        conf, p_metric, is_valid, best_mode = simulation.calculate_power_confinement(s, *radii)
+        
+        weights = config.OPT_CFG['weights']
+        
+        cost = (weights['W_L'] * np.imag(s.neff_q[best_mode]) * 1e4) - (weights['W_P'] * p_metric)
+        
+        # HARD PENALTY for invalid modes
+        if not is_valid:
+            cost += 2000.0
+            
+        cost = 1e6 if np.isnan(cost) else cost
+        
+    except:
+        cost = 1e6
+        
+    # Store history regardless of success
+    history_dict[cost] = x_norm
+    convergence_history.append(cost)
+    return cost
+
+def objective_nonlinear_logic(x_norm):
+    """
+    Calculates the objective cost for the nonlinear case (maximizing propagation
+    length and nonlinear coefficient).
+    """
+    # 1. Enforce Bounds
+    if np.any(np.array(x_norm) < 0) or np.any(np.array(x_norm) > 1):
+        return 1e6
+
+    s, radii = simulation.get_solver_instance(x_norm)
+    if s is None: return 1e6
+    
+    try:
+        s.solve()
+        # Reuse confinement logic to find the best mode and check validity
+        _conf, _metric, is_valid, best_mode = simulation.calculate_power_confinement(s, *radii)
+        
+        # Calculate Physics Metrics
+        neff_imag = np.abs(np.imag(s.neff_q[best_mode]))
+        prop_dist = config.SIM_CFG['wavelength'] / (4 * np.pi * neff_imag) if neff_imag > 1e-12 else 0.0
+        
+        gamma = simulation.calculate_gamma_vectorial(s, best_mode, radii, config.SIM_CFG['wavelength'])
+        
+        # Weights
+        weights = config.OPT_CFG.get('weights_nonlinear', {'W_Prop': 0.5, 'W_Gamma': 0.5})
+        w_p = weights.get('W_Prop', 0.5)
+        w_g = weights.get('W_Gamma', 0.5)
+        
+        # Epsilon for numerical stability in log calculation
+        LOG_EPSILON = 1e-2
+        
+        # Cost Calculation (Logarithmic to balance scales)
+        # Maximize L and Gamma => Minimize - (w_p * log(L) + w_g * log(Gamma))
+        score_p = np.log10(prop_dist + LOG_EPSILON)
+        score_g = np.log10(gamma + LOG_EPSILON)
+        cost = -1.0 * (w_p * score_p + w_g * score_g)
+        
+        # Penalty for invalid modes
+        if not is_valid:
+             cost += 2000.0
+             
+        cost = 1e6 if np.isnan(cost) else cost
+        
+    except:
+        cost = 1e6
+        
+    # Store history regardless of success
+    history_dict[cost] = x_norm
+    convergence_history.append(cost)
+    return cost
+
+def objective_core_logic(x_norm):
+    """
+    Core objective function that dispatches to the correct logic based on config.
+    Also enforces the evaluation budget.
+    """
+    # Hard Budget Cap: Stop expensive simulations if budget is exceeded
+    if len(convergence_history) >= config.OPT_CFG['n_evals']:
+        # Return a high cost but also append to history to mark the attempt
+        cost = 1e7
+        if cost not in history_dict: # Avoid key collision
+            history_dict[cost] = x_norm
+        convergence_history.append(cost)
+        return cost
+
+    mode = config.OPT_CFG.get('objective_mode', 'core')
+    if mode == 'nonlinear':
+        return objective_nonlinear_logic(x_norm)
+    else:
+        return objective_standard_logic(x_norm)
