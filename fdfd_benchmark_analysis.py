@@ -42,7 +42,7 @@ def plot_convergence(convergence_data, out_dir):
     for alg_name, runs in convergence_data.items():
         processed_runs = []
         for run in runs:
-            if not run or run[-1] > 500: continue
+            if not run or np.min(run) > 1e5: continue
             cum_min = np.minimum.accumulate(run)
             processed_runs.append(cum_min)
         
@@ -64,34 +64,71 @@ def plot_convergence(convergence_data, out_dir):
     plt.savefig(os.path.join(out_dir, "Convergence_Plot.pdf"), format='pdf')
     plt.show()
 
-def plot_best_convergence(convergence_data, out_dir):
-    """Generates a plot of the single best run for each algorithm."""
+def plot_fom_convergence(fom_data, out_dir):
+    """Generates a plot of the average FOM convergence (max found so far) for each algorithm."""
     plt.figure(figsize=(10, 6))
-    for alg_name, runs in convergence_data.items():
-        valid_runs = [r for r in runs if r and r[-1] < 500]
-        if not valid_runs: continue
-
-        best_run = min(valid_runs, key=lambda r: np.min(r))
-        cum_min = np.minimum.accumulate(best_run)
-        plt.plot(cum_min, label=alg_name, linewidth=2)
+    for alg_name, runs in fom_data.items():
+        processed_runs = []
+        for run in runs:
+            if not run: continue
+            # We want the maximum FOM found up to point i (cumulative max)
+            cum_max = np.maximum.accumulate(run)
+            processed_runs.append(cum_max)
+        
+        if not processed_runs: continue
+        
+        max_len = max(len(r) for r in processed_runs)
+        padded_runs = [np.pad(r, (0, max_len - len(r)), 'edge') for r in processed_runs]
+        
+        avg_trace = np.mean(padded_runs, axis=0)
+        plt.plot(avg_trace, label=alg_name, linewidth=2)
         
     plt.xlabel('Evaluations')
-    plt.ylabel('Best Cost Found')
-    plt.title('Algorithm Convergence (Best Single Run)')
+    plt.ylabel('Best FOM Found (1/W)')
+    plt.title('FOM Convergence (Higher is Better)')
     if plt.gca().get_lines():
         plt.legend()
         plt.grid(True, which="both", ls="--", alpha=0.5)
     plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "Convergence_Plot_BestRun.pdf"), format='pdf')
+    plt.savefig(os.path.join(out_dir, "FOM_Convergence_Plot.pdf"), format='pdf')
+    plt.show()
+
+def plot_fom_convergence(fom_data, out_dir):
+    """Generates a plot of the average FOM convergence (max found so far) for each algorithm."""
+    plt.figure(figsize=(10, 6))
+    for alg_name, runs in fom_data.items():
+        processed_runs = []
+        for run in runs:
+            if not run: continue
+            # We want the maximum FOM found up to point i (cumulative max)
+            cum_max = np.maximum.accumulate(run)
+            processed_runs.append(cum_max)
+        
+        if not processed_runs: continue
+        
+        max_len = max(len(r) for r in processed_runs)
+        padded_runs = [np.pad(r, (0, max_len - len(r)), 'edge') for r in processed_runs]
+        
+        avg_trace = np.mean(padded_runs, axis=0)
+        plt.plot(avg_trace, label=alg_name, linewidth=2)
+        
+    plt.xlabel('Evaluations')
+    plt.ylabel('Best FOM Found (1/W)')
+    plt.title('FOM Convergence (Higher is Better)')
+    if plt.gca().get_lines():
+        plt.legend()
+        plt.grid(True, which="both", ls="--", alpha=0.5)
+    plt.tight_layout()
+    plt.savefig(os.path.join(out_dir, "FOM_Convergence_Plot.pdf"), format='pdf')
     plt.show()
 
 def plot_algorithm_ranking(rank_df, out_dir):
     """Generates bar charts for algorithm ranking by cost and time."""
     full_df = rank_df.reset_index()
-    df = full_df[full_df['Avg Cost'] < 500].copy()
+    df = full_df[full_df['Avg Cost'] < 1e5].copy()
     
     if len(df) < len(full_df):
-        print(f"⚠️  Excluding {len(full_df) - len(df)} failed algorithms from ranking plot (Cost > 500).")
+        print(f"⚠️  Excluding {len(full_df) - len(df)} failed algorithms from ranking plot (Cost > 1e5).")
     
     if df.empty:
         print("⚠️ No successful algorithms to plot for ranking.")

@@ -23,6 +23,7 @@ def main():
 
     results = []
     convergence_data = {}
+    fom_data = {}
     
     mapping = optimizers.get_optimizer_mapping()
 
@@ -33,17 +34,40 @@ def main():
             if alg_id in mapping:
                 name, func = mapping[alg_id]
                 objectives.convergence_history = [] # Reset history for this run
+                objectives.fom_history = [] # Reset FOM history
                 start_t = time.time()
                 
                 # Run the optimization function
                 score = func(config.OPT_CFG['n_evals'], 42 + r)
                 
                 elapsed = time.time() - start_t
-                results.append({'Algorithm': name, 'Round': r+1, 'Cost': score, 'Time': elapsed})
+                
+                # Calculate FOM for this specific run
+                fom_val = 0.0
+                if score in objectives.history_dict:
+                    x_sol = objectives.history_dict[score]
+                    try:
+                        # Re-simulate the best solution of this run to get physical metrics
+                        s_sol, r_sol = simulation.get_solver_instance(x_sol)
+                        s_sol.solve()
+                        _, _, valid_sol, mode_sol = simulation.calculate_power_confinement(s_sol, *r_sol)
+                        if valid_sol:
+                            ni = np.abs(np.imag(s_sol.neff_q[mode_sol]))
+                            L = config.SIM_CFG['wavelength'] / (4 * np.pi * ni) if ni > 1e-12 else 0.0
+                            gam = simulation.calculate_gamma_vectorial(s_sol, mode_sol, r_sol, config.SIM_CFG['wavelength'])
+                            fom_val = gam * L
+                    except:
+                        fom_val = 0.0
+
+                results.append({'Algorithm': name, 'Round': r+1, 'Cost': score, 'Time': elapsed, 'FOM': fom_val})
                 
                 if name not in convergence_data:
                     convergence_data[name] = []
                 convergence_data[name].append(list(objectives.convergence_history))
+                
+                if name not in fom_data:
+                    fom_data[name] = []
+                fom_data[name].append(list(objectives.fom_history))
                 
                 print(f"Round {r+1} | {name.ljust(15)} | Cost: {score:.4e} | Time: {elapsed:.2f}s")
 
@@ -87,7 +111,9 @@ def main():
 
     # Generate Convergence Plots
     analysis.plot_convergence(convergence_data, out_dir)
-    analysis.plot_best_convergence(convergence_data, out_dir)
+    
+    # Generate FOM Convergence Plot
+    analysis.plot_fom_convergence(fom_data, out_dir)
 
     # Generate Ranking Plot
     analysis.plot_algorithm_ranking(rank_summary, out_dir)

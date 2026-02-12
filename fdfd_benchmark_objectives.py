@@ -5,6 +5,7 @@ import fdfd_benchmark_simulation as simulation
 # --- State variables for optimization history ---
 history_dict = {} 
 convergence_history = []
+fom_history = []
 
 
 def objective_standard_logic(x_norm):
@@ -16,6 +17,8 @@ def objective_standard_logic(x_norm):
     # 1. Enforce Bounds
     if np.any(np.array(x_norm) < 0) or np.any(np.array(x_norm) > 1):
         return 1e6
+    
+    fom_val = 0.0
 
     s, radii = simulation.get_solver_instance(x_norm)
     if s is None: return 1e6
@@ -34,12 +37,20 @@ def objective_standard_logic(x_norm):
             
         cost = 1e6 if np.isnan(cost) else cost
         
+        # Calculate FOM for tracking (Gamma * L_prop)
+        neff_imag = np.abs(np.imag(s.neff_q[best_mode]))
+        prop_dist = config.SIM_CFG['wavelength'] / (4 * np.pi * neff_imag) if neff_imag > 1e-12 else 0.0
+        gamma = simulation.calculate_gamma_vectorial(s, best_mode, radii, config.SIM_CFG['wavelength'])
+        fom_val = gamma * prop_dist
+        
     except:
         cost = 1e6
+        fom_val = 0.0
         
     # Store history regardless of success
     history_dict[cost] = x_norm
     convergence_history.append(cost)
+    fom_history.append(fom_val)
     return cost
 
 def objective_nonlinear_logic(x_norm):
@@ -50,6 +61,8 @@ def objective_nonlinear_logic(x_norm):
     # 1. Enforce Bounds
     if np.any(np.array(x_norm) < 0) or np.any(np.array(x_norm) > 1):
         return 1e6
+        
+    fom_val = 0.0
 
     s, radii = simulation.get_solver_instance(x_norm)
     if s is None: return 1e6
@@ -85,12 +98,16 @@ def objective_nonlinear_logic(x_norm):
              
         cost = 1e6 if np.isnan(cost) else cost
         
+        fom_val = gamma * prop_dist
+        
     except:
         cost = 1e6
+        fom_val = 0.0
         
     # Store history regardless of success
     history_dict[cost] = x_norm
     convergence_history.append(cost)
+    fom_history.append(fom_val)
     return cost
 
 def objective_core_logic(x_norm):
@@ -105,6 +122,7 @@ def objective_core_logic(x_norm):
         if cost not in history_dict: # Avoid key collision
             history_dict[cost] = x_norm
         convergence_history.append(cost)
+        fom_history.append(0.0)
         return cost
 
     mode = config.OPT_CFG.get('objective_mode', 'core')
