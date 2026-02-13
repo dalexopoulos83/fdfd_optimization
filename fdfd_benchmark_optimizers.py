@@ -13,8 +13,14 @@ def run_ga(n, s):
     # Manually create the initial population to avoid PyGAD errors
     initial_pop = np.random.uniform(low=0.0, high=1.0, size=(sol_per_pop, num_params))
     
+    # Calculate generations to fit budget
+    # Budget = Initial_Pop + (Generations * Offspring_Size)
+    # Assuming offspring_size approx equals sol_per_pop (default behavior without keep_parents)
+    remaining_budget = n - sol_per_pop
+    num_generations = max(0, int(remaining_budget / sol_per_pop))
+
     ga = pygad.GA(
-        num_generations=max(1, int(np.ceil(n/sol_per_pop))),
+        num_generations=num_generations,
         num_parents_mating=5,
         initial_population=initial_pop,
         # PyGAD maximizes, so we negate our minimization objective
@@ -43,6 +49,30 @@ def run_dual_annealing(n, s):
                          visit=config.OPT_CFG['params']['dual_annealing']['visit'],
                          accept=config.OPT_CFG['params']['dual_annealing']['accept'], seed=s)
     return res.fun
+
+def run_diff_evol(n, s):
+    """Wrapper for Differential Evolution with strict budget management."""
+    # Scipy's differential_evolution total evaluations ~= (maxiter + 1) * popsize * N
+    # The default popsize multiplier is 15. With N=6 parameters, default population is 90.
+    # If budget n=100, initialization alone (90) consumes nearly all budget.
+    # We adjust popsize multiplier and maxiter to fit the budget.
+    
+    dim = len(config.PARAM_NAMES)
+    
+    # Aim for at least 5 generations to allow some evolution
+    min_gens = 5
+    
+    # Calculate max popsize multiplier that fits: (min_gens + 1) * (pop_mul * dim) <= n
+    pop_mul = int(n / (dim * (min_gens + 1)))
+    pop_mul = max(1, min(15, pop_mul)) # Clamp between 1 and 15
+    
+    real_pop_size = pop_mul * dim
+    
+    # Calculate maxiter to fill remaining budget: n = real_pop_size * (1 + maxiter)
+    max_iter = max(1, int((n / real_pop_size) - 1))
+    
+    return differential_evolution(objectives.objective_core_logic, config.NORM_BOUNDS, seed=s, 
+                                  maxiter=max_iter, popsize=pop_mul).fun
 
 def run_hybrid_de(n, s):
     """Custom hybrid algorithm: Differential Evolution followed by L-BFGS-B."""
@@ -79,7 +109,7 @@ def get_optimizer_mapping():
     mapping = {
         '1': ('Bayesian-Opt', lambda n, s: gp_minimize(objectives.objective_core_logic, [Real(0,1)]*len(config.PARAM_NAMES), n_calls=n, n_initial_points=40, acq_func="EI", random_state=s).fun),
         '2': ('SHGO',         lambda n, s: shgo(objectives.objective_core_logic, config.NORM_BOUNDS, n=n//5, options={'maxfev':n}).fun),
-        '3': ('Diff-Evol',    lambda n, s: differential_evolution(objectives.objective_core_logic, config.NORM_BOUNDS, seed=s, maxiter=max(1, int(np.ceil(n / (15 * len(config.PARAM_NAMES)))))).fun),
+        '3': ('Diff-Evol',    run_diff_evol),
         '4': ('CMA-ES',       lambda n, s: cma.fmin(objectives.objective_core_logic, [0.5]*len(config.PARAM_NAMES), config.OPT_CFG['cma_sigma0'], options={'maxfevals':n, 'seed':s, 'verb_disp':0})[1]),
         '5': ('GA (PyGAD)',   run_ga),
         '6': ('PSO',          lambda n, s: ps.single.GlobalBestPSO(n_particles=20, dimensions=len(config.PARAM_NAMES), options=config.OPT_CFG['pso_options'], bounds=(np.zeros(len(config.PARAM_NAMES)), np.ones(len(config.PARAM_NAMES)))).optimize(lambda X: np.array([objectives.objective_core_logic(x) for x in X]), iters=n//20, verbose=False)[0]),
