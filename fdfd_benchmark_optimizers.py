@@ -1,6 +1,6 @@
 import numpy as np
 import pygad
-from scipy.optimize import basinhopping, dual_annealing, differential_evolution, minimize
+from scipy.optimize import basinhopping, dual_annealing, differential_evolution, minimize, shgo
 
 import fdfd_benchmark_config as config
 import fdfd_benchmark_objectives as objectives
@@ -74,6 +74,24 @@ def run_diff_evol(n, s):
     return differential_evolution(objectives.objective_core_logic, config.NORM_BOUNDS, seed=s, 
                                   maxiter=max_iter, popsize=pop_mul).fun
 
+def run_shgo(n, s):
+    """Wrapper for SHGO with better budget control."""
+    # SHGO's default 'simplicial' sampling can generate massive amounts of points 
+    # in high dimensions (2^D). We switch to 'sobol' to strictly control sampling.
+    
+    # Allocate ~30% of budget to global sampling
+    n_sampling = max(1, int(n * 0.3))
+    
+    # Limit local search budget. SHGO might launch multiple local searches.
+    # We set a conservative limit per search to avoid blowing the budget.
+    local_maxfun = max(1, int(n * 0.5))
+    
+    res = shgo(objectives.objective_core_logic, config.NORM_BOUNDS, 
+               n=n_sampling, 
+               sampling_method='sobol', # Strict control over sampling count
+               minimizer_kwargs={'options': {'maxfun': local_maxfun}})
+    return res.fun
+
 def run_hybrid_de(n, s):
     """Custom hybrid algorithm: Differential Evolution followed by L-BFGS-B."""
     # 1. Global Search (Differential Evolution)
@@ -101,14 +119,14 @@ def get_optimizer_mapping():
     """
     # These are imported here to keep them optional dependencies
     import cma
-    # import pyswarms as ps
-    from scipy.optimize import shgo, direct
+    import pyswarms as ps
+    from scipy.optimize import direct
     from skopt import gp_minimize
     from skopt.space import Real
 
     mapping = {
         '1': ('Bayesian-Opt', lambda n, s: gp_minimize(objectives.objective_core_logic, [Real(0,1)]*len(config.PARAM_NAMES), n_calls=n, n_initial_points=40, acq_func="EI", random_state=s).fun),
-        '2': ('SHGO',         lambda n, s: shgo(objectives.objective_core_logic, config.NORM_BOUNDS, n=n//5, options={'maxfev':n}).fun),
+        '2': ('SHGO',         run_shgo),
         '3': ('Diff-Evol',    run_diff_evol),
         '4': ('CMA-ES',       lambda n, s: cma.fmin(objectives.objective_core_logic, [0.5]*len(config.PARAM_NAMES), config.OPT_CFG['cma_sigma0'], options={'maxfevals':n, 'seed':s, 'verb_disp':0})[1]),
         '5': ('GA (PyGAD)',   run_ga),

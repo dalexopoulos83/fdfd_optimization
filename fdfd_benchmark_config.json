@@ -29,19 +29,12 @@
     },
     "optimization": {
         "algorithms": ["1","2","3","4","5","6","7","8","9"],
-        "n_evals": 200,
+        "n_evals": 100,
         "n_rounds": 10,
         "weights": {"W_L": 1.0, "W_P": 80.0, "W_S": 1.0, "W_Ratio": 80.0},
         "objective_mode": "nonlinear",
         "weights_nonlinear": {"W_Prop": 0.5, "W_Gamma": 0.5},
         "pso_options": {"c1": 0.5, "c2": 0.3, "w": 0.9, "n_particles": 20},
-        "bounds_cylindrical": {
-            "r_inner": [0.08, 0.15],
-            "r_middle": [0.01, 0.10],
-            "r_outer": [0.15, 0.25],
-            "n_target": [1.40, 2.50],
-            "material_selector": [0.0, 3.99]
-        },
         "bounds_rectangular": {
             "w_wg": [0.30, 0.70],
             "h_si": [0.20, 0.35],
