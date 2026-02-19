@@ -44,20 +44,15 @@ def main():
                 
                 # Calculate FOM for this specific run
                 fom_val = 0.0
-                if score in objectives.history_dict:
-                    x_sol = objectives.history_dict[score]
-                    try:
-                        # Re-simulate the best solution of this run to get physical metrics
-                        s_sol, r_sol = simulation.get_solver_instance(x_sol)
-                        s_sol.solve()
-                        _, _, valid_sol, mode_sol = simulation.calculate_power_confinement(s_sol, *r_sol)
-                        if valid_sol:
-                            ni = np.abs(np.imag(s_sol.neff_q[mode_sol]))
-                            L = config.SIM_CFG['wavelength'] / (4 * np.pi * ni) if ni > 1e-12 else 0.0
-                            gam = simulation.calculate_gamma_vectorial(s_sol, mode_sol, r_sol, config.SIM_CFG['wavelength'])
-                            fom_val = gam * L
-                    except:
-                        fom_val = 0.0
+                
+                # Optimization: Retrieve FOM from history instead of re-simulating
+                if objectives.convergence_history:
+                    # Find the index of the best cost (score) in the history
+                    # We use argmin on history because 'score' from optimizer might have slight float diffs
+                    best_idx = np.argmin(objectives.convergence_history)
+                    best_hist_cost = objectives.convergence_history[best_idx]
+                    if abs(best_hist_cost - score) < 1e-6 and best_idx < len(objectives.fom_history):
+                        fom_val = objectives.fom_history[best_idx]
 
                 results.append({'Algorithm': name, 'Round': r+1, 'Cost': score, 'Time': elapsed, 'FOM': fom_val})
                 

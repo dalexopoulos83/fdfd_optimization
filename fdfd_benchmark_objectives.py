@@ -57,6 +57,12 @@ def objective_nonlinear_logic(x_norm):
     """
     Calculates the objective cost for the nonlinear case (maximizing propagation
     length and nonlinear coefficient).
+    
+    RELATION TO FOM:
+    The cost function is designed to maximize the Figure of Merit (FOM = Gamma * L_prop).
+    Cost = - (w_p * log10(L_prop) + w_g * log10(Gamma))
+    
+    If w_p == w_g, minimizing Cost is equivalent to maximizing log10(FOM).
     """
     # 1. Enforce Bounds
     if np.any(np.array(x_norm) < 0) or np.any(np.array(x_norm) > 1):

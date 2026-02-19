@@ -1,0 +1,7 @@
+# Python cache
+__pycache__/
+*.pyc
+
+# Output directories
+Fiber_Opt_*/
+outcmaes/

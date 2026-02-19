@@ -34,7 +34,7 @@
         "weights": {"W_L": 1.0, "W_P": 80.0, "W_S": 1.0, "W_Ratio": 80.0},
         "objective_mode": "nonlinear",
         "weights_nonlinear": {"W_Prop": 0.5, "W_Gamma": 0.5},
-        "pso_options": {"c1": 0.5, "c2": 0.3, "w": 0.9, "n_particles": 20},
+        "pso_options": {"c1": 1.5, "c2": 1.5, "w": 0.7, "n_particles": 20},
         "bounds_rectangular": {
             "w_wg": [0.30, 0.70],
             "h_si": [0.20, 0.35],
@@ -43,16 +43,19 @@
             "n_target": [1.50, 3.00],
             "material_selector": [0.0, 3.99]
         },
-        "cma_sigma0": 0.2,
+        "cma_sigma0": 0.3,
         "params": {
             "basinhopping": {
-                "T": 0.05,
-                "stepsize": 0.1
+                "T": 0.5,
+                "stepsize": 0.2
             },
             "dual_annealing": {
                 "initial_temp": 5000,
-                "visit": 2.62,
-                "accept": -5.0
+                "visit": 2.1,
+                "accept": -3.0
+            },
+            "direct": {
+                "locally_biased": false
             }
         }
     }

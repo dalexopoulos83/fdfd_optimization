@@ -79,12 +79,13 @@ def run_shgo(n, s):
     # SHGO's default 'simplicial' sampling can generate massive amounts of points 
     # in high dimensions (2^D). We switch to 'sobol' to strictly control sampling.
     
-    # Allocate ~30% of budget to global sampling
-    n_sampling = max(1, int(n * 0.3))
+    # In high dimensions (6D), sparse sampling misses the global basin.
+    # We increase global sampling to 60% of budget to improve exploration.
+    n_sampling = max(1, int(n * 0.6))
     
     # Limit local search budget. SHGO might launch multiple local searches.
-    # We set a conservative limit per search to avoid blowing the budget.
-    local_maxfun = max(1, int(n * 0.5))
+    # We assume ~2 promising basins might be found and split remaining budget.
+    local_maxfun = max(1, int((n - n_sampling) / 2))
     
     res = shgo(objectives.objective_core_logic, config.NORM_BOUNDS, 
                n=n_sampling, 
@@ -112,6 +113,19 @@ def run_hybrid_de(n, s):
     else:
         return de_res.fun
 
+def run_direct(n, s):
+    """Wrapper for DIRECT algorithm."""
+    # Import inside function to match the pattern of optional dependencies
+    from scipy.optimize import direct
+    
+    # Default to False (original DIRECT) for better global exploration
+    params = config.OPT_CFG.get('params', {}).get('direct', {'locally_biased': False})
+    is_locally_biased = params.get('locally_biased', False)
+    
+    res = direct(objectives.objective_core_logic, config.NORM_BOUNDS, maxfun=n, 
+                 locally_biased=is_locally_biased)
+    return res.fun
+
 def get_optimizer_mapping():
     """
     Returns a dictionary mapping algorithm IDs to their respective functions.
@@ -130,10 +144,10 @@ def get_optimizer_mapping():
         '3': ('Diff-Evol',    run_diff_evol),
         '4': ('CMA-ES',       lambda n, s: cma.fmin(objectives.objective_core_logic, [0.5]*len(config.PARAM_NAMES), config.OPT_CFG['cma_sigma0'], options={'maxfevals':n, 'seed':s, 'verb_disp':0})[1]),
         '5': ('GA (PyGAD)',   run_ga),
-        '6': ('PSO',          lambda n, s: ps.single.GlobalBestPSO(n_particles=20, dimensions=len(config.PARAM_NAMES), options=config.OPT_CFG['pso_options'], bounds=(np.zeros(len(config.PARAM_NAMES)), np.ones(len(config.PARAM_NAMES)))).optimize(lambda X: np.array([objectives.objective_core_logic(x) for x in X]), iters=n//20, verbose=False)[0]),
+        '6': ('PSO',          lambda n, s: ps.single.GlobalBestPSO(n_particles=config.OPT_CFG['pso_options']['n_particles'], dimensions=len(config.PARAM_NAMES), options=config.OPT_CFG['pso_options'], bounds=(np.zeros(len(config.PARAM_NAMES)), np.ones(len(config.PARAM_NAMES)))).optimize(lambda X: np.array([objectives.objective_core_logic(x) for x in X]), iters=n//config.OPT_CFG['pso_options']['n_particles'], verbose=False)[0]),
         '7': ('Dual-Anneal',  run_dual_annealing),
         '8': ('Basin-Hop',    run_basinhopping),
-        '9': ('DIRECT',       lambda n, s: direct(objectives.objective_core_logic, config.NORM_BOUNDS, maxfun=n).fun),
+        '9': ('DIRECT',       run_direct),
         '10':('Hybrid-DE',    run_hybrid_de)
     }
     return mapping

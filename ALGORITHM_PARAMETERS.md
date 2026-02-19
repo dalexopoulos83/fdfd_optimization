@@ -83,3 +83,13 @@ This document explains the configuration parameters available in `fdfd_benchmark
     *   **Impact:**
         *   **High `W_P` (Power):** The optimizer will prioritize confining light in the core, potentially sacrificing other metrics.
         *   **High `W_L` (Loss):** The optimizer will prioritize minimizing the imaginary part of the effective index.
+
+## 6. DIRECT (Dividing Rectangles)
+
+**Config Key:** `optimization.params.direct`
+
+*   **`locally_biased`**
+    *   **Default:** `false` (in this project's wrapper)
+    *   **Effect:** Controls the search strategy.
+        *   **`false` (Original DIRECT):** Balances global exploration (searching in large, unexplored rectangles) and local exploitation (refining small, promising rectangles). This is better for finding the true global optimum in complex landscapes.
+        *   **`true` (DIRECT-L):** Puts more emphasis on local exploitation. It will more aggressively refine the area around the current best solution. This can be faster if the global optimum is near the first good solution found, but it risks getting stuck in a local minimum.
