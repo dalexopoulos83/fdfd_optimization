@@ -38,40 +38,40 @@ def main():
                 start_t = time.time()
                 
                 # Run the optimization function
-                score = 1e7 # Default to high cost
-                try:
-                    score = func(config.OPT_CFG['n_evals'], 42 + r)
-                except objectives.BudgetExceededError as e:
-                    print(f"INFO: {name} hard-stopped by budget limit ({e}). Collecting partial results.")
-                    # The optimizer was stopped. The best score is the minimum from the history.
-                    if objectives.convergence_history:
-                        valid_costs = [c for c in objectives.convergence_history if c < 1e7]
-                        if valid_costs:
-                            score = np.min(valid_costs)
+                _ = func(config.OPT_CFG['n_evals'], 42 + r)
                 
                 elapsed = time.time() - start_t
                 
-                # Calculate FOM for this specific run
-                fom_val = 0.0
+                # --- Enforce Budget Limit on Results ---
+                limit = config.OPT_CFG['n_evals']
                 
-                # Optimization: Retrieve FOM from history instead of re-simulating
-                if objectives.convergence_history:
-                    # Find the index of the best cost (score) in the history
-                    # We use argmin on history because 'score' from optimizer might have slight float diffs
-                    best_idx = np.argmin(objectives.convergence_history)
-                    best_hist_cost = objectives.convergence_history[best_idx]
-                    if abs(best_hist_cost - score) < 1e-6 and best_idx < len(objectives.fom_history):
-                        fom_val = objectives.fom_history[best_idx]
+                # Truncate histories to the configured limit
+                run_history = objectives.convergence_history[:limit]
+                run_fom = objectives.fom_history[:limit]
+                
+                # Calculate metrics based ONLY on limited history
+                if run_history:
+                    best_idx = np.argmin(run_history)
+                    score = run_history[best_idx]
+                    fom_val = run_fom[best_idx]
+                else:
+                    score = 1e7
+                    fom_val = 0.0
+                
+                # Scale time linearly if overrun occurred
+                actual_evals = len(objectives.convergence_history)
+                if actual_evals > limit:
+                    elapsed = elapsed * (limit / actual_evals)
 
                 results.append({'Algorithm': name, 'Round': r+1, 'Cost': score, 'Time': elapsed, 'FOM': fom_val})
                 
                 if name not in convergence_data:
                     convergence_data[name] = []
-                convergence_data[name].append(list(objectives.convergence_history))
+                convergence_data[name].append(run_history)
                 
                 if name not in fom_data:
                     fom_data[name] = []
-                fom_data[name].append(list(objectives.fom_history))
+                fom_data[name].append(run_fom)
                 
                 print(f"Round {r+1} | {name.ljust(15)} | Cost: {score:.4e} | Time: {elapsed:.2f}s")
 
@@ -109,18 +109,16 @@ def main():
     # 5. Post-Analysis and Reporting
     sens_dict = analysis.run_sensitivity_check(best_x_norm)
     yield_pct = analysis.run_tolerance_study(best_x_norm)
+    
+    # --- Generate Ranking Summary ---
     rank_summary = df.groupby('Algorithm').agg({'Cost': ['mean', 'std'], 'Time': 'mean'})
     rank_summary.columns = ['Avg Cost', 'Std Cost', 'Avg Time (s)']
     rank_summary = rank_summary.sort_values('Avg Cost')
 
-    # Generate Convergence Plots
-    analysis.plot_convergence(convergence_data, out_dir)
-    
-    # Generate FOM Convergence Plot
-    analysis.plot_fom_convergence(fom_data, out_dir)
-
-    # Generate Ranking Plot
-    analysis.plot_algorithm_ranking(rank_summary, out_dir)
+    # Generate Plots
+    analysis.plot_convergence(convergence_data, out_dir, filename="Convergence_Plot.pdf")
+    analysis.plot_fom_convergence(fom_data, out_dir, filename="FOM_Convergence_Plot.pdf")
+    analysis.plot_algorithm_ranking(rank_summary, out_dir, filename="Algorithm_Ranking.pdf")
 
     # Generate Dispersion Curve for the best result
     analysis.plot_dispersion_curve(best_x_norm, config.SIM_CFG['wavelength'], out_dir)

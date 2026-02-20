@@ -1,6 +1,6 @@
 {
     "simulation": {
-        "N": 100,
+        "N": 500,
         "structure_type": "rectangular",
         "Lx": 1.5,
         "Ly": 1.5,
@@ -29,7 +29,7 @@
     },
     "optimization": {
         "algorithms": ["1","2","3","4","5","6","7","8","9"],
-        "n_evals": 100,
+        "n_evals": 1000,
         "n_rounds": 10,
         "weights": {"W_L": 1.0, "W_P": 80.0, "W_S": 1.0, "W_Ratio": 80.0},
         "objective_mode": "nonlinear",
@@ -45,6 +45,10 @@
         },
         "cma_sigma0": 0.3,
         "params": {
+            "cma_es": {
+                "tolfun": 1e-11,
+                "tolx": 1e-11
+            },
             "basinhopping": {
                 "T": 0.5,
                 "stepsize": 0.2

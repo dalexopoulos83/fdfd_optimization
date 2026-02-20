@@ -7,10 +7,6 @@ history_dict = {}
 convergence_history = []
 fom_history = []
 
-class BudgetExceededError(Exception):
-    """Custom exception to signal that the evaluation budget has been exceeded by the tolerance."""
-    pass
-
 
 def objective_standard_logic(x_norm):
     """
@@ -123,22 +119,7 @@ def objective_nonlinear_logic(x_norm):
 def objective_core_logic(x_norm):
     """
     Core objective function that dispatches to the correct logic based on config.
-    Also enforces the evaluation budget.
     """
-    budget = config.OPT_CFG['n_evals']
-    # Hard stop if budget is exceeded by more than 10%
-    if len(convergence_history) >= budget * 1.1:
-        raise BudgetExceededError(f"budget {budget} exceeded by more than 10%")
-
-    # Soft stop (high cost) for evaluations within the 10% tolerance window
-    if len(convergence_history) >= budget:
-        cost = 1e7
-        if cost not in history_dict:
-            history_dict[cost] = x_norm
-        convergence_history.append(cost)
-        fom_history.append(0.0)
-        return cost
-
     mode = config.OPT_CFG.get('objective_mode', 'core')
     if mode == 'nonlinear':
         return objective_nonlinear_logic(x_norm)

@@ -34,6 +34,11 @@ This document explains the configuration parameters available in `fdfd_benchmark
         *   **Large (e.g., 0.5):** The algorithm explores a wide area of the parameter space initially. Useful for multimodal landscapes (many local minima).
         *   **Small (e.g., 0.05):** The algorithm focuses on local optimization around the starting point (center).
 
+**Config Key:** `optimization.params.cma_es`
+
+*   **`tolfun`**: Tolerance for function value changes. Lower values (e.g., `1e-11`) prevent early stopping.
+*   **`tolx`**: Tolerance for parameter changes. Lower values prevent early stopping when steps become small.
+
 ## 3. Basin Hopping
 
 **Config Key:** `optimization.params.basinhopping`

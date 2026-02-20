@@ -36,12 +36,15 @@ def run_tolerance_study(best_x_norm, n_samples=30):
     noisy_costs = [objectives.objective_core_logic(np.clip(best_x_norm + np.random.normal(0, 0.02, len(config.PARAM_NAMES)), 0, 1)) for _ in range(n_samples)]
     return (sum(1 for c in noisy_costs if c < threshold) / n_samples) * 100
 
-def plot_convergence(convergence_data, out_dir):
+def plot_convergence(convergence_data, out_dir, filename="Convergence_Plot.pdf", max_evals=None):
     """Generates a plot of the average optimization convergence for each algorithm."""
     plt.figure(figsize=(10, 6))
     for alg_name, runs in convergence_data.items():
         processed_runs = []
         for run in runs:
+            if max_evals is not None:
+                run = run[:max_evals]
+            
             if not run or np.min(run) > 1e5: continue
             cum_min = np.minimum.accumulate(run)
             processed_runs.append(cum_min)
@@ -61,15 +64,18 @@ def plot_convergence(convergence_data, out_dir):
         plt.legend()
         plt.grid(True, which="both", ls="--", alpha=0.5)
     plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "Convergence_Plot.pdf"), format='pdf')
+    plt.savefig(os.path.join(out_dir, filename), format='pdf')
     plt.show()
 
-def plot_fom_convergence(fom_data, out_dir):
+def plot_fom_convergence(fom_data, out_dir, filename="FOM_Convergence_Plot.pdf", max_evals=None):
     """Generates a plot of the average FOM convergence (max found so far) for each algorithm."""
     plt.figure(figsize=(10, 6))
     for alg_name, runs in fom_data.items():
         processed_runs = []
         for run in runs:
+            if max_evals is not None:
+                run = run[:max_evals]
+            
             if not run: continue
             # We want the maximum FOM found up to point i (cumulative max)
             cum_max = np.maximum.accumulate(run)
@@ -91,10 +97,10 @@ def plot_fom_convergence(fom_data, out_dir):
         plt.legend()
         plt.grid(True, which="both", ls="--", alpha=0.5)
     plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "FOM_Convergence_Plot.pdf"), format='pdf')
+    plt.savefig(os.path.join(out_dir, filename), format='pdf')
     plt.show()
 
-def plot_algorithm_ranking(rank_df, out_dir):
+def plot_algorithm_ranking(rank_df, out_dir, filename="Algorithm_Ranking.pdf"):
     """Generates bar charts for algorithm ranking by cost and time."""
     full_df = rank_df.reset_index()
     df = full_df[full_df['Avg Cost'] < 1e5].copy()
@@ -123,7 +129,7 @@ def plot_algorithm_ranking(rank_df, out_dir):
     ax2.tick_params(axis='x', rotation=45)
     
     plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "Algorithm_Ranking.pdf"), format='pdf')
+    plt.savefig(os.path.join(out_dir, filename), format='pdf')
     plt.show()
 
 def plot_dispersion_curve(x_norm, center_lambda_um, out_dir):
