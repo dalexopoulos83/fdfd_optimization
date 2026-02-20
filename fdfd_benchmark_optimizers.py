@@ -126,6 +126,25 @@ def run_direct(n, s):
                  locally_biased=is_locally_biased)
     return res.fun
 
+def run_bayesian_opt(n, s):
+    """Wrapper for scikit-optimize's Bayesian Optimization."""
+    # Import inside function to match the pattern of optional dependencies
+    from skopt import gp_minimize
+    from skopt.space import Real
+
+    params = config.OPT_CFG.get('params', {}).get('bayesian_opt', {'n_initial_points': 40})
+    n_initial = params.get('n_initial_points', 40)
+
+    res = gp_minimize(
+        objectives.objective_core_logic,
+        [Real(0, 1)] * len(config.PARAM_NAMES),
+        n_calls=n,
+        n_initial_points=n_initial,
+        acq_func="EI",
+        random_state=s
+    )
+    return res.fun
+
 def get_optimizer_mapping():
     """
     Returns a dictionary mapping algorithm IDs to their respective functions.
@@ -135,11 +154,9 @@ def get_optimizer_mapping():
     import cma
     import pyswarms as ps
     from scipy.optimize import direct
-    from skopt import gp_minimize
-    from skopt.space import Real
 
     mapping = {
-        '1': ('Bayesian-Opt', lambda n, s: gp_minimize(objectives.objective_core_logic, [Real(0,1)]*len(config.PARAM_NAMES), n_calls=n, n_initial_points=40, acq_func="EI", random_state=s).fun),
+        '1': ('Bayesian-Opt', run_bayesian_opt),
         '2': ('SHGO',         run_shgo),
         '3': ('Diff-Evol',    run_diff_evol),
         '4': ('CMA-ES',       lambda n, s: cma.fmin(objectives.objective_core_logic, [0.5]*len(config.PARAM_NAMES), config.OPT_CFG['cma_sigma0'], options={'maxfevals':n, 'seed':s, 'verb_disp':0})[1]),

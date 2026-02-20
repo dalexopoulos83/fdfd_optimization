@@ -91,5 +91,15 @@ This document explains the configuration parameters available in `fdfd_benchmark
 *   **`locally_biased`**
     *   **Default:** `false` (in this project's wrapper)
     *   **Effect:** Controls the search strategy.
+## 7. Bayesian Optimization (scikit-optimize)
+
+**Config Key:** `optimization.params.bayesian_opt`
+
+*   **`n_initial_points`**
+    *   **Default:** `20` (in this project's wrapper)
+    *   **Effect:** The number of random points evaluated to build the initial probabilistic model of the objective function.
+    *   **Impact:**
+        *   **High Value:** Spends more of the budget on random exploration. Can be good if the function is very noisy or complex, but reduces the number of "intelligent" steps.
+        *   **Low Value:** Relies more on the Gaussian Process model to guide the search. This is more efficient if the function is relatively smooth, allowing for faster convergence. A common heuristic is 10-20% of the total `n_evals`.
         *   **`false` (Original DIRECT):** Balances global exploration (searching in large, unexplored rectangles) and local exploitation (refining small, promising rectangles). This is better for finding the true global optimum in complex landscapes.
         *   **`true` (DIRECT-L):** Puts more emphasis on local exploitation. It will more aggressively refine the area around the current best solution. This can be faster if the global optimum is near the first good solution found, but it risks getting stuck in a local minimum.

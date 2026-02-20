@@ -84,37 +84,9 @@ def plot_fom_convergence(fom_data, out_dir):
         plt.plot(avg_trace, label=alg_name, linewidth=2)
         
     plt.xlabel('Evaluations')
-    plt.ylabel('Best FOM Found (1/W)')
+    plt.ylabel('Best FOM Found (1/W) [Log Scale]')
     plt.title('FOM Convergence (Higher is Better)')
-    if plt.gca().get_lines():
-        plt.legend()
-        plt.grid(True, which="both", ls="--", alpha=0.5)
-    plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "FOM_Convergence_Plot.pdf"), format='pdf')
-    plt.show()
-
-def plot_fom_convergence(fom_data, out_dir):
-    """Generates a plot of the average FOM convergence (max found so far) for each algorithm."""
-    plt.figure(figsize=(10, 6))
-    for alg_name, runs in fom_data.items():
-        processed_runs = []
-        for run in runs:
-            if not run: continue
-            # We want the maximum FOM found up to point i (cumulative max)
-            cum_max = np.maximum.accumulate(run)
-            processed_runs.append(cum_max)
-        
-        if not processed_runs: continue
-        
-        max_len = max(len(r) for r in processed_runs)
-        padded_runs = [np.pad(r, (0, max_len - len(r)), 'edge') for r in processed_runs]
-        
-        avg_trace = np.mean(padded_runs, axis=0)
-        plt.plot(avg_trace, label=alg_name, linewidth=2)
-        
-    plt.xlabel('Evaluations')
-    plt.ylabel('Best FOM Found (1/W)')
-    plt.title('FOM Convergence (Higher is Better)')
+    plt.yscale('log')
     if plt.gca().get_lines():
         plt.legend()
         plt.grid(True, which="both", ls="--", alpha=0.5)

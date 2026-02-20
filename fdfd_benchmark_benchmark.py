@@ -38,7 +38,16 @@ def main():
                 start_t = time.time()
                 
                 # Run the optimization function
-                score = func(config.OPT_CFG['n_evals'], 42 + r)
+                score = 1e7 # Default to high cost
+                try:
+                    score = func(config.OPT_CFG['n_evals'], 42 + r)
+                except objectives.BudgetExceededError as e:
+                    print(f"INFO: {name} hard-stopped by budget limit ({e}). Collecting partial results.")
+                    # The optimizer was stopped. The best score is the minimum from the history.
+                    if objectives.convergence_history:
+                        valid_costs = [c for c in objectives.convergence_history if c < 1e7]
+                        if valid_costs:
+                            score = np.min(valid_costs)
                 
                 elapsed = time.time() - start_t
                 
