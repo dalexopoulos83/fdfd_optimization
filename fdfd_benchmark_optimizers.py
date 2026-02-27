@@ -79,24 +79,6 @@ def run_shgo(n, s):
                sampling_method='sobol') # Strict control over sampling count
     return res.fun
 
-def run_hybrid_de(n, s):
-    """Custom hybrid algorithm: Differential Evolution followed by L-BFGS-B."""
-    # 1. Global Search (Differential Evolution)
-    pop_size = 15 * len(config.PARAM_NAMES)
-    target_de_evals = n # Use full budget for global search
-    max_gen = max(0, (target_de_evals // pop_size) - 1)
-    
-    de_res = differential_evolution(objectives.objective_core_logic, config.NORM_BOUNDS, seed=s, 
-                                    maxiter=max_gen, polish=False)
-    
-    # 2. Local Search (L-BFGS-B)
-    if de_res.x is not None:
-        res = minimize(objectives.objective_core_logic, de_res.x, method='L-BFGS-B', 
-                       bounds=config.NORM_BOUNDS)
-        return res.fun
-    else:
-        return de_res.fun
-
 def run_direct(n, s):
     """Wrapper for DIRECT algorithm."""
     # Import inside function to match the pattern of optional dependencies
@@ -169,8 +151,7 @@ def get_optimizer_mapping():
         '7': ('Dual-Anneal',  run_dual_annealing),
         '8': ('Basin-Hop',    run_basinhopping),
         '9': ('DIRECT',       run_direct),
-        '10':('Hybrid-DE',    run_hybrid_de),
-        '11':('Bayesian-RF',  lambda n, s: run_bayesian_opt(n, s, 'RF')),
-        '12':('Bayesian-ET',  lambda n, s: run_bayesian_opt(n, s, 'ET'))
+        '10':('Bayesian-RF',  lambda n, s: run_bayesian_opt(n, s, 'RF')),
+        '11':('Bayesian-ET',  lambda n, s: run_bayesian_opt(n, s, 'ET'))
     }
     return mapping
