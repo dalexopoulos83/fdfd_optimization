@@ -21,9 +21,18 @@ This document explains the configuration parameters available in `fdfd_benchmark
         *   **High (> 0.8):** Promotes global exploration (particles fly through the space).
         *   **Low (< 0.5):** Promotes local exploitation (fine-tuning).
 *   **`n_particles`**
-    *   **Note:** While this key may exist in the config, the current implementation in `fdfd_benchmark_optimizers.py` hardcodes the population size to `20`.
+    *   **Default:** `20`
+    *   **Effect:** The number of particles in the swarm. A larger swarm explores more of the space simultaneously but reduces the number of iterations for a fixed budget.
 
-## 2. CMA-ES (Covariance Matrix Adaptation Evolution Strategy)
+## 2. Genetic Algorithm (PyGAD)
+
+**Config Key:** `optimization.params.ga_options`
+
+*   **`sol_per_pop`**
+    *   **Default:** `20`
+    *   **Effect:** The number of solutions (the "population size") in each generation. This is analogous to `n_particles` in PSO.
+
+## 3. CMA-ES (Covariance Matrix Adaptation Evolution Strategy)
 
 **Config Key:** `optimization.cma_sigma0`
 
@@ -39,7 +48,7 @@ This document explains the configuration parameters available in `fdfd_benchmark
 *   **`tolfun`**: Tolerance for function value changes. Lower values (e.g., `1e-11`) prevent early stopping.
 *   **`tolx`**: Tolerance for parameter changes. Lower values prevent early stopping when steps become small.
 
-## 3. Basin Hopping
+## 4. Basin Hopping
 
 **Config Key:** `optimization.params.basinhopping`
 
@@ -52,7 +61,7 @@ This document explains the configuration parameters available in `fdfd_benchmark
     *   **Effect:** The maximum magnitude of the random displacement applied at each iteration.
     *   **Impact:** Large steps allow the algorithm to jump between distant basins of attraction. Small steps restrict it to nearby regions.
 
-## 4. Dual Annealing
+## 5. Dual Annealing
 
 **Config Key:** `optimization.params.dual_annealing`
 
@@ -69,7 +78,7 @@ This document explains the configuration parameters available in `fdfd_benchmark
     *   **Effect:** Parameter `q_a` for the acceptance distribution.
     *   **Impact:** Controls the probability of accepting worse solutions.
 
-## 5. General Parameters (All Algorithms)
+## 6. General Parameters (All Algorithms)
 
 **Config Key:** `optimization`
 
@@ -89,22 +98,29 @@ This document explains the configuration parameters available in `fdfd_benchmark
         *   **High `W_P` (Power):** The optimizer will prioritize confining light in the core, potentially sacrificing other metrics.
         *   **High `W_L` (Loss):** The optimizer will prioritize minimizing the imaginary part of the effective index.
 
-## 6. DIRECT (Dividing Rectangles)
+## 7. DIRECT (Dividing Rectangles)
 
 **Config Key:** `optimization.params.direct`
 
 *   **`locally_biased`**
     *   **Default:** `false` (in this project's wrapper)
     *   **Effect:** Controls the search strategy.
-## 7. Bayesian Optimization (scikit-optimize)
+        *   **`false` (Original DIRECT):** Balances global exploration (searching in large, unexplored rectangles) and local exploitation (refining small, promising rectangles). This is better for finding the true global optimum in complex landscapes.
+        *   **`true` (DIRECT-L):** Puts more emphasis on local exploitation. It will more aggressively refine the area around the current best solution. This can be faster if the global optimum is near the first good solution found, but it risks getting stuck in a local minimum.
+
+## 8. Bayesian Optimization (scikit-optimize)
 
 **Config Key:** `optimization.params.bayesian_opt`
 
-*   **`n_initial_points`**
-    *   **Default:** `20` (in this project's wrapper)
-    *   **Effect:** The number of random points evaluated to build the initial probabilistic model of the objective function.
+*   **`initial_points_pct`**
+    *   **Default:** `0.2` (20%)
+    *   **Effect:** The fraction of the total evaluation budget (`n_evals`) to be used for initial random sampling.
     *   **Impact:**
-        *   **High Value:** Spends more of the budget on random exploration. Can be good if the function is very noisy or complex, but reduces the number of "intelligent" steps.
-        *   **Low Value:** Relies more on the Gaussian Process model to guide the search. This is more efficient if the function is relatively smooth, allowing for faster convergence. A common heuristic is 10-20% of the total `n_evals`.
-        *   **`false` (Original DIRECT):** Balances global exploration (searching in large, unexplored rectangles) and local exploitation (refining small, promising rectangles). This is better for finding the true global optimum in complex landscapes.
-        *   **`true` (DIRECT-L):** Puts more emphasis on local exploitation. It will more aggressively refine the area around the current best solution. This can be faster if the global optimum is near the first good solution found, but it risks getting stuck in a local minimum.
+        *   **High Value (e.g., 0.4):** Spends more of the budget on random exploration. Can be good if the function is very noisy or complex, but reduces the number of "intelligent" steps.
+        *   **Low Value (e.g., 0.1):** Relies more on the surrogate model to guide the search. This is more efficient if the function is relatively smooth, allowing for faster convergence.
+*   **`estimator`**
+    *   **Default:** `"GP"`
+    *   **Options:**
+        *   `"GP"`: Gaussian Process. Standard, accurate for smooth functions, but slow ($O(N^3)$).
+        *   `"RF"`: Random Forest. Faster ($O(N \log N)$), handles rugged landscapes well.
+        *   `"ET"`: Extra Trees. Similar to RF but with more randomness.

@@ -8,7 +8,8 @@ import fdfd_benchmark_objectives as objectives
 def run_ga(n, s):
     """Wrapper for the PyGAD Genetic Algorithm."""
     num_params = len(config.PARAM_NAMES)
-    sol_per_pop = 20
+    ga_params = config.OPT_CFG.get('params', {}).get('ga_options', {'sol_per_pop': 20})
+    sol_per_pop = ga_params.get('sol_per_pop', 20)
     
     # Manually create the initial population to avoid PyGAD errors
     initial_pop = np.random.uniform(low=0.0, high=1.0, size=(sol_per_pop, num_params))
@@ -109,23 +110,28 @@ def run_direct(n, s):
                  locally_biased=is_locally_biased)
     return res.fun
 
-def run_bayesian_opt(n, s):
+def run_bayesian_opt(n, s, estimator='GP'):
     """Wrapper for scikit-optimize's Bayesian Optimization."""
     # Import inside function to match the pattern of optional dependencies
-    from skopt import gp_minimize
+    from skopt import gp_minimize, forest_minimize, gbrt_minimize
     from skopt.space import Real
 
-    params = config.OPT_CFG.get('params', {}).get('bayesian_opt', {'n_initial_points': 40})
-    n_initial = params.get('n_initial_points', 40)
+    params = config.OPT_CFG.get('params', {}).get('bayesian_opt', {'initial_points_pct': 0.2})
+    initial_points_pct = params.get('initial_points_pct', 0.2)
+    n_initial = max(1, int(n * initial_points_pct)) # Calculate as percentage of budget 'n'
+    
+    func = objectives.objective_core_logic
+    dims = [Real(0, 1)] * len(config.PARAM_NAMES)
 
-    res = gp_minimize(
-        objectives.objective_core_logic,
-        [Real(0, 1)] * len(config.PARAM_NAMES),
-        n_calls=n,
-        n_initial_points=n_initial,
-        acq_func="EI",
-        random_state=s
-    )
+    if estimator == 'RF':
+        res = forest_minimize(func, dims, n_calls=n, n_initial_points=n_initial, base_estimator='RF', random_state=s, acq_func="EI")
+    elif estimator == 'ET':
+        res = forest_minimize(func, dims, n_calls=n, n_initial_points=n_initial, base_estimator='ET', random_state=s, acq_func="EI")
+    elif estimator == 'GBRT':
+        res = gbrt_minimize(func, dims, n_calls=n, n_initial_points=n_initial, random_state=s, acq_func="EI")
+    else:
+        res = gp_minimize(func, dims, n_calls=n, n_initial_points=n_initial, acq_func="EI", random_state=s)
+        
     return res.fun
 
 def run_cmaes(n, s):
@@ -154,7 +160,7 @@ def get_optimizer_mapping():
     from scipy.optimize import direct
 
     mapping = {
-        '1': ('Bayesian-Opt', run_bayesian_opt),
+        '1': ('Bayesian-GP',  lambda n, s: run_bayesian_opt(n, s, 'GP')),
         '2': ('SHGO',         run_shgo),
         '3': ('Diff-Evol',    run_diff_evol),
         '4': ('CMA-ES',       run_cmaes),
@@ -163,6 +169,8 @@ def get_optimizer_mapping():
         '7': ('Dual-Anneal',  run_dual_annealing),
         '8': ('Basin-Hop',    run_basinhopping),
         '9': ('DIRECT',       run_direct),
-        '10':('Hybrid-DE',    run_hybrid_de)
+        '10':('Hybrid-DE',    run_hybrid_de),
+        '11':('Bayesian-RF',  lambda n, s: run_bayesian_opt(n, s, 'RF')),
+        '12':('Bayesian-ET',  lambda n, s: run_bayesian_opt(n, s, 'ET'))
     }
     return mapping

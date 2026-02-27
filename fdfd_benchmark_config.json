@@ -1,6 +1,6 @@
 {
     "simulation": {
-        "N": 500,
+        "N": 100,
         "structure_type": "rectangular",
         "Lx": 1.5,
         "Ly": 1.5,
@@ -28,9 +28,9 @@
         ]
     },
     "optimization": {
-        "algorithms": ["1","2","3","4","5","6","7","8","9"],
-        "n_evals": 1000,
-        "n_rounds": 10,
+        "algorithms": ["1","6","11","12"],
+        "n_evals": 100,
+        "n_rounds": 2,
         "weights": {"W_L": 1.0, "W_P": 80.0, "W_S": 1.0, "W_Ratio": 80.0},
         "objective_mode": "nonlinear",
         "weights_nonlinear": {"W_Prop": 0.5, "W_Gamma": 0.5},
@@ -48,6 +48,12 @@
             "cma_es": {
                 "tolfun": 1e-11,
                 "tolx": 1e-11
+            },
+            "bayesian_opt": {
+                "initial_points_pct": 0.2
+            },
+            "ga_options": {
+                "sol_per_pop": 20
             },
             "basinhopping": {
                 "T": 0.5,

@@ -63,7 +63,7 @@ def main():
                 if actual_evals > limit:
                     elapsed = elapsed * (limit / actual_evals)
 
-                results.append({'Algorithm': name, 'Round': r+1, 'Cost': score, 'Time': elapsed, 'FOM': fom_val})
+                results.append({'Algorithm': name, 'Round': r+1, 'Cost': score, 'Time': elapsed, 'FOM': fom_val, 'FDFD Calls': actual_evals})
                 
                 if name not in convergence_data:
                     convergence_data[name] = []
@@ -111,8 +111,8 @@ def main():
     yield_pct = analysis.run_tolerance_study(best_x_norm)
     
     # --- Generate Ranking Summary ---
-    rank_summary = df.groupby('Algorithm').agg({'Cost': ['mean', 'std'], 'Time': 'mean'})
-    rank_summary.columns = ['Avg Cost', 'Std Cost', 'Avg Time (s)']
+    rank_summary = df.groupby('Algorithm').agg({'Cost': ['mean', 'std'], 'Time': 'mean', 'FDFD Calls': 'mean'})
+    rank_summary.columns = ['Avg Cost', 'Std Cost', 'Avg Time (s)', 'Avg FDFD Calls']
     rank_summary = rank_summary.sort_values('Avg Cost')
 
     # Generate Plots

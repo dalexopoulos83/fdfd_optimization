@@ -20,10 +20,9 @@ def objective_standard_logic(x_norm):
     
     fom_val = 0.0
 
-    s, radii = simulation.get_solver_instance(x_norm)
-    if s is None: return 1e6
-    
     try:
+        s, radii = simulation.get_solver_instance(x_norm)
+        if s is None: return 1e6
         s.solve()
         conf, p_metric, is_valid, best_mode = simulation.calculate_power_confinement(s, *radii)
         
@@ -70,10 +69,9 @@ def objective_nonlinear_logic(x_norm):
         
     fom_val = 0.0
 
-    s, radii = simulation.get_solver_instance(x_norm)
-    if s is None: return 1e6
-    
     try:
+        s, radii = simulation.get_solver_instance(x_norm)
+        if s is None: return 1e6
         s.solve()
         # Reuse confinement logic to find the best mode and check validity
         _conf, _metric, is_valid, best_mode = simulation.calculate_power_confinement(s, *radii)
