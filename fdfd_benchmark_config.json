@@ -57,7 +57,8 @@
             },
             "basinhopping": {
                 "T": 0.5,
-                "stepsize": 0.2
+                "stepsize": 0.2,
+                "niter_pct": 0.2
             },
             "dual_annealing": {
                 "initial_temp": 5000,

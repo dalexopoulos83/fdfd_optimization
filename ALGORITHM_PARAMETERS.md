@@ -52,6 +52,9 @@ This document explains the configuration parameters available in `fdfd_benchmark
 
 **Config Key:** `optimization.params.basinhopping`
 
+*   **`niter_pct`**
+    *   **Default:** `0.2` (20%)
+    *   **Effect:** The number of basin-hopping iterations as a percentage of `n_evals`. This controls the number of global "hops".
 *   **`T` (Temperature)**
     *   **Default:** `1.0` (or `0.05`)
     *   **Effect:** The temperature parameter for the Metropolis acceptance criterion.

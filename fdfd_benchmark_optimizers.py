@@ -32,8 +32,9 @@ def run_ga(n, s):
 
 def run_basinhopping(n, s):
     """Wrapper for the SciPy Basin-Hopping algorithm."""
-    # Assume ~20 evals per hop for calculation, but do not enforce hard limit on local search
-    n_hops = max(1, n // 20)
+    bh_params = config.OPT_CFG.get('params', {}).get('basinhopping', {})
+    niter_pct = bh_params.get('niter_pct', 0.2)
+    n_hops = max(1, int(n * niter_pct))
     
     # Critical Fix: Pass bounds to the local minimizer. 
     # Without this, the local search explores outside [0,1], hits the 1e6 penalty, 
@@ -41,8 +42,8 @@ def run_basinhopping(n, s):
     minimizer_kwargs = {"method": "L-BFGS-B", "bounds": config.NORM_BOUNDS}
     
     res = basinhopping(objectives.objective_core_logic, [0.5]*len(config.PARAM_NAMES), niter=n_hops, 
-                       T=config.OPT_CFG['params']['basinhopping']['T'],
-                       stepsize=config.OPT_CFG['params']['basinhopping']['stepsize'], seed=s,
+                       T=bh_params.get('T', 0.5),
+                       stepsize=bh_params.get('stepsize', 0.2), seed=s,
                        minimizer_kwargs=minimizer_kwargs)
     return res.fun
 
