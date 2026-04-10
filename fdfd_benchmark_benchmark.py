@@ -3,6 +3,7 @@ import time
 import pandas as pd
 import numpy as np
 from datetime import datetime
+import json
 
 # Import from our new modules
 import fdfd_benchmark_config as config
@@ -34,12 +35,20 @@ def main():
             if alg_id in mapping:
                 name, func = mapping[alg_id]
                 objectives.convergence_history = [] # Reset history for this run
-                objectives.fom_history = [] # Reset FOM history
+                objectives.fom_history = []  # Reset FOM history
                 start_t = time.time()
+                
+                run_dir_name = f"round_{r+1:02d}_{name.replace(' ', '_').replace('(', '').replace(')', '')}"
+                run_output_dir = os.path.abspath(os.path.join(out_dir, run_dir_name))
+                os.makedirs(run_output_dir, exist_ok=True)
+                
+                # Save full configuration for reproducibility
+                with open(os.path.join(run_output_dir, 'config.json'), 'w') as f:
+                    json.dump(config.FULL_CFG, f, indent=4)
                 
                 # Run the optimization function
                 _ = func(config.OPT_CFG['n_evals'], 42 + r)
-                
+
                 elapsed = time.time() - start_t
                 
                 # --- Enforce Budget Limit on Results ---
@@ -58,15 +67,27 @@ def main():
                     score = 1e7
                     fom_val = 0.0
                 
-                # Scale time linearly if overrun occurred
+                # Save histories for this specific run
+                with open(os.path.join(run_output_dir, 'history.json'), 'w') as f:
+                    json.dump({'convergence': run_history, 'fom': run_fom}, f, indent=4)
+
+                # Scale time linearly if overrun occurred (for fair comparison)
                 actual_evals = len(objectives.convergence_history)
                 if actual_evals > limit:
                     elapsed = elapsed * (limit / actual_evals)
 
-                results.append({'Algorithm': name, 'Round': r+1, 'Cost': score, 'Time': elapsed, 'FOM': fom_val, 'FDFD Calls': actual_evals})
+                results.append({
+                    'Algorithm': name, 
+                    'Round': r+1, 
+                    'Cost': score, 
+                    'Time': elapsed, 
+                    'FOM': fom_val, 
+                    'FDFD Calls': actual_evals,
+                    'RunDir': run_output_dir
+                })
                 
                 if name not in convergence_data:
-                    convergence_data[name] = []
+                    convergence_data[name] = [] # This is for the overall benchmark convergence plot
                 convergence_data[name].append(run_history)
                 
                 if name not in fom_data:
