@@ -9,6 +9,8 @@ import fdfd_benchmark_simulation as simulation
 history_dict = {}
 convergence_history = []
 fom_history = []
+gamma_history = []
+lp_history = []
 
 
 def _limit_blas_threads():
@@ -26,13 +28,15 @@ def _standard_core(x_norm):
     """
     # 1. Enforce Bounds
     if np.any(np.array(x_norm) < 0) or np.any(np.array(x_norm) > 1):
-        return 1e6, 0.0
+        return 1e6, 0.0, 0.0, 0.0
 
     fom_val = 0.0
+    gamma = 0.0
+    prop_dist = 0.0
 
     try:
         s, radii = simulation.get_solver_instance(x_norm)
-        if s is None: return 1e6, 0.0
+        if s is None: return 1e6, 0.0, 0.0, 0.0
         s.solve()
         conf, p_metric, is_valid, best_mode = simulation.calculate_power_confinement(s, *radii)
 
@@ -55,8 +59,10 @@ def _standard_core(x_norm):
     except:
         cost = 1e6
         fom_val = 0.0
+        gamma = 0.0
+        prop_dist = 0.0
 
-    return cost, fom_val
+    return cost, fom_val, gamma, prop_dist
 
 
 def _nonlinear_core(x_norm):
@@ -72,13 +78,15 @@ def _nonlinear_core(x_norm):
     """
     # 1. Enforce Bounds
     if np.any(np.array(x_norm) < 0) or np.any(np.array(x_norm) > 1):
-        return 1e6, 0.0
+        return 1e6, 0.0, 0.0, 0.0
 
     fom_val = 0.0
+    gamma = 0.0
+    prop_dist = 0.0
 
     try:
         s, radii = simulation.get_solver_instance(x_norm)
-        if s is None: return 1e6, 0.0
+        if s is None: return 1e6, 0.0, 0.0, 0.0
         s.solve()
         # Reuse confinement logic to find the best mode and check validity
         _conf, _metric, is_valid, best_mode = simulation.calculate_power_confinement(s, *radii)
@@ -114,8 +122,10 @@ def _nonlinear_core(x_norm):
     except:
         cost = 1e6
         fom_val = 0.0
+        gamma = 0.0
+        prop_dist = 0.0
 
-    return cost, fom_val
+    return cost, fom_val, gamma, prop_dist
 
 
 def _evaluate_pure(x_norm):
@@ -137,10 +147,12 @@ def objective_standard_logic(x_norm):
     A high-quality, valid solution will typically have a NEGATIVE cost.
     An invalid solution will have a large POSITIVE cost.
     """
-    cost, fom_val = _standard_core(x_norm)
+    cost, fom_val, gamma_val, lp_val = _standard_core(x_norm)
     history_dict[cost] = x_norm
     convergence_history.append(cost)
     fom_history.append(fom_val)
+    gamma_history.append(gamma_val)
+    lp_history.append(lp_val)
     return cost
 
 def objective_nonlinear_logic(x_norm):
@@ -154,10 +166,12 @@ def objective_nonlinear_logic(x_norm):
 
     If w_p == w_g, minimizing Cost is equivalent to maximizing log10(FOM).
     """
-    cost, fom_val = _nonlinear_core(x_norm)
+    cost, fom_val, gamma_val, lp_val = _nonlinear_core(x_norm)
     history_dict[cost] = x_norm
     convergence_history.append(cost)
     fom_history.append(fom_val)
+    gamma_history.append(gamma_val)
+    lp_history.append(lp_val)
     return cost
 
 def objective_core_logic(x_norm):
@@ -198,9 +212,11 @@ def evaluate_batch(X, pool=None):
             pool.join()
 
     costs = np.empty(len(results))
-    for i, (cost, fom_val) in enumerate(results):
+    for i, (cost, fom_val, gamma_val, lp_val) in enumerate(results):
         history_dict[cost] = X[i]
         convergence_history.append(cost)
         fom_history.append(fom_val)
+        gamma_history.append(gamma_val)
+        lp_history.append(lp_val)
         costs[i] = cost
     return costs

@@ -77,32 +77,34 @@ def plot_convergence(convergence_data, out_dir, filename="Convergence_Plot.pdf",
     plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()
 
-def plot_fom_convergence(fom_data, out_dir, filename="FOM_Convergence_Plot.pdf", max_evals=None):
-    """Generates a plot of the average FOM convergence (max found so far) for each algorithm."""
+def _plot_best_so_far(metric_data, out_dir, filename, ylabel, title, yscale='log', max_evals=None):
+    """Generates a plot of the average best-found-so-far value of a per-eval metric,
+    for each algorithm (used for FOM, Gamma and Lp convergence plots)."""
     plt.figure(figsize=(10, 6))
-    for alg_name, runs in fom_data.items():
+    for alg_name, runs in metric_data.items():
         processed_runs = []
         for run in runs:
             if max_evals is not None:
                 run = run[:max_evals]
-            
+
             if not run: continue
-            # We want the maximum FOM found up to point i (cumulative max)
+            # We want the maximum value found up to point i (cumulative max)
             cum_max = np.maximum.accumulate(run)
             processed_runs.append(cum_max)
-        
+
         if not processed_runs: continue
-        
+
         max_len = max(len(r) for r in processed_runs)
         padded_runs = [np.pad(r, (0, max_len - len(r)), 'edge') for r in processed_runs]
-        
+
         avg_trace = np.mean(padded_runs, axis=0)
         plt.plot(avg_trace, label=alg_name, linewidth=2)
-        
+
     plt.xlabel('Evaluations')
-    plt.ylabel('Best FOM Found (1/W) [Log Scale]')
-    plt.title('FOM Convergence (Higher is Better)')
-    plt.yscale('log')
+    plt.ylabel(ylabel)
+    plt.title(title)
+    if yscale:
+        plt.yscale(yscale)
     if plt.gca().get_lines():
         plt.legend()
         plt.grid(True, which="both", ls="--", alpha=0.5)
@@ -112,6 +114,26 @@ def plot_fom_convergence(fom_data, out_dir, filename="FOM_Convergence_Plot.pdf",
     plt.savefig(base_path + ".pdf", format='pdf')
     plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()
+
+def plot_fom_convergence(fom_data, out_dir, filename="FOM_Convergence_Plot.pdf", max_evals=None):
+    """Generates a plot of the average FOM convergence (max found so far) for each algorithm."""
+    _plot_best_so_far(fom_data, out_dir, filename,
+                       'Best FOM Found (1/W) [Log Scale]', 'FOM Convergence (Higher is Better)',
+                       yscale='log', max_evals=max_evals)
+
+def plot_gamma_convergence(gamma_data, out_dir, filename="Gamma_Convergence_Plot.pdf", max_evals=None):
+    """Generates a plot of the average nonlinear coefficient (Gamma) convergence
+    (max found so far) for each algorithm."""
+    _plot_best_so_far(gamma_data, out_dir, filename,
+                       'Best Gamma Found (1/(W.m)) [Log Scale]', 'Nonlinear Coefficient (Gamma) Convergence (Higher is Better)',
+                       yscale='log', max_evals=max_evals)
+
+def plot_lp_convergence(lp_data, out_dir, filename="Lp_Convergence_Plot.pdf", max_evals=None):
+    """Generates a plot of the average propagation length (Lp) convergence
+    (max found so far) for each algorithm."""
+    _plot_best_so_far(lp_data, out_dir, filename,
+                       'Best Propagation Length Found (um) [Log Scale]', 'Propagation Length (Lp) Convergence (Higher is Better)',
+                       yscale='log', max_evals=max_evals)
 
 def plot_algorithm_ranking(rank_df, out_dir, filename="Algorithm_Ranking.pdf"):
     """Generates bar charts for algorithm ranking by cost and time."""

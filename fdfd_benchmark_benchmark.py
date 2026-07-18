@@ -25,6 +25,8 @@ def main():
     results = []
     convergence_data = {}
     fom_data = {}
+    gamma_data = {}
+    lp_data = {}
     
     mapping = optimizers.get_optimizer_mapping()
 
@@ -36,6 +38,8 @@ def main():
                 name, func = mapping[alg_id]
                 objectives.convergence_history = [] # Reset history for this run
                 objectives.fom_history = []  # Reset FOM history
+                objectives.gamma_history = []  # Reset Gamma history
+                objectives.lp_history = []  # Reset Lp history
                 start_t = time.time()
                 
                 run_dir_name = f"round_{r+1:02d}_{name.replace(' ', '_').replace('(', '').replace(')', '')}"
@@ -57,19 +61,25 @@ def main():
                 # Truncate histories to the configured limit
                 run_history = objectives.convergence_history[:limit]
                 run_fom = objectives.fom_history[:limit]
-                
+                run_gamma = objectives.gamma_history[:limit]
+                run_lp = objectives.lp_history[:limit]
+
                 # Calculate metrics based ONLY on limited history
                 if run_history:
                     best_idx = np.argmin(run_history)
                     score = run_history[best_idx]
                     fom_val = run_fom[best_idx]
+                    gamma_val = run_gamma[best_idx]
+                    lp_val = run_lp[best_idx]
                 else:
                     score = 1e7
                     fom_val = 0.0
-                
+                    gamma_val = 0.0
+                    lp_val = 0.0
+
                 # Save histories for this specific run
                 with open(os.path.join(run_output_dir, 'history.json'), 'w') as f:
-                    json.dump({'convergence': run_history, 'fom': run_fom}, f, indent=4)
+                    json.dump({'convergence': run_history, 'fom': run_fom, 'gamma': run_gamma, 'lp': run_lp}, f, indent=4)
 
                 # Scale time linearly if overrun occurred (for fair comparison)
                 actual_evals = len(objectives.convergence_history)
@@ -77,11 +87,13 @@ def main():
                     elapsed = elapsed * (limit / actual_evals)
 
                 results.append({
-                    'Algorithm': name, 
-                    'Round': r+1, 
-                    'Cost': score, 
-                    'Time': elapsed, 
-                    'FOM': fom_val, 
+                    'Algorithm': name,
+                    'Round': r+1,
+                    'Cost': score,
+                    'Time': elapsed,
+                    'FOM': fom_val,
+                    'Gamma': gamma_val,
+                    'Lp': lp_val,
                     'FDFD Calls': actual_evals,
                     'RunDir': run_output_dir
                 })
@@ -93,7 +105,15 @@ def main():
                 if name not in fom_data:
                     fom_data[name] = []
                 fom_data[name].append(run_fom)
-                
+
+                if name not in gamma_data:
+                    gamma_data[name] = []
+                gamma_data[name].append(run_gamma)
+
+                if name not in lp_data:
+                    lp_data[name] = []
+                lp_data[name].append(run_lp)
+
                 print(f"Round {r+1} | {name.ljust(15)} | Cost: {score:.4e} | Time: {elapsed:.2f}s")
 
     # 3. Process Final Results
@@ -139,6 +159,8 @@ def main():
     # Generate Plots
     analysis.plot_convergence(convergence_data, out_dir, filename="Convergence_Plot.pdf")
     analysis.plot_fom_convergence(fom_data, out_dir, filename="FOM_Convergence_Plot.pdf")
+    analysis.plot_gamma_convergence(gamma_data, out_dir, filename="Gamma_Convergence_Plot.pdf")
+    analysis.plot_lp_convergence(lp_data, out_dir, filename="Lp_Convergence_Plot.pdf")
     analysis.plot_algorithm_ranking(rank_summary, out_dir, filename="Algorithm_Ranking.pdf")
 
     # Generate Dispersion Curve for the best result
