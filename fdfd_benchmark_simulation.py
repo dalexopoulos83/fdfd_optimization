@@ -38,7 +38,8 @@ def get_solver_instance(x_norm, wavelength=None):
         n_si = 3.47
         n_sio2 = 1.444
         n_air = 1.0
-        Lx, Ly = 2.0, 2.0
+        Lx = config.SIM_CFG.get('Lx', 2.0)
+        Ly = config.SIM_CFG.get('Ly', 2.0)
 
         f_dict = [
             {'type': 'rectangle', 'x1': -np.inf, 'x2': +np.inf, 'y1': -np.inf, 'y2': +np.inf, 'e_value_inside': n_air**2},
@@ -53,11 +54,13 @@ def get_solver_instance(x_norm, wavelength=None):
 
     wl = wavelength if wavelength is not None else config.SIM_CFG.get('wavelength', 1.55)
     N = config.SIM_CFG.get('N', 100)
-    
-    s = yee_grid(Nx=N, Ny=N, Dx=Lx/N, Dy=Ly/N, 
-                 calldicts=f_dict, xmin=-Lx/2, ymin=-Ly/2, 
-                 omega=2*np.pi*config.C0/wl, nmodes=config.SIM_CFG.get('nmodes', 3), ntarget=nt)
-                 
+
+    s = yee_grid(Nx=N, Ny=N, Dx=Lx/N, Dy=Ly/N,
+                 calldicts=f_dict, xmin=-Lx/2, ymin=-Ly/2,
+                 omega=2*np.pi*config.C0/wl, nmodes=config.SIM_CFG.get('nmodes', 3), ntarget=nt,
+                 dPML=config.SIM_CFG.get('dPML', 5), order=config.SIM_CFG.get('order', 2),
+                 R0=config.SIM_CFG.get('R0', 1e-17), sigma_max=config.SIM_CFG.get('sigma_max', 1.0))
+
     return s, geom_params
 
 def calculate_power_confinement(Y_solver, *geom_params):

@@ -59,12 +59,12 @@ def run_diff_evol(n, s):
     """Wrapper for Differential Evolution with strict budget management."""
     dim = len(config.PARAM_NAMES)
     pop_mul = 15 # Standard multiplier
-    
+
     # Use budget 'n' for evolution steps. Initialization (pop_mul * dim) will be extra.
     real_pop_size = pop_mul * dim
     max_iter = max(1, int(n / real_pop_size))
-    
-    return differential_evolution(objectives.objective_core_logic, config.NORM_BOUNDS, seed=s, 
+
+    return differential_evolution(objectives.objective_core_logic, config.NORM_BOUNDS, seed=s,
                                   maxiter=max_iter, popsize=pop_mul).fun
 
 def run_shgo(n, s):
@@ -117,6 +117,23 @@ def run_bayesian_opt(n, s, estimator='GP'):
         
     return res.fun
 
+def run_pso(n, s):
+    """Wrapper for the PySwarms Particle Swarm Optimizer."""
+    import pyswarms as ps
+
+    dim = len(config.PARAM_NAMES)
+    n_particles = config.OPT_CFG['pso_options']['n_particles']
+
+    optimizer = ps.single.GlobalBestPSO(
+        n_particles=n_particles, dimensions=dim,
+        options=config.OPT_CFG['pso_options'],
+        bounds=(np.zeros(dim), np.ones(dim)))
+
+    cost, _ = optimizer.optimize(
+        lambda X: np.array([objectives.objective_core_logic(x) for x in X]),
+        iters=n // n_particles, verbose=False)
+    return cost
+
 def run_cmaes(n, s):
     """Wrapper for CMA-ES with adjusted tolerances."""
     import cma
@@ -138,8 +155,7 @@ def get_optimizer_mapping():
     Returns a dictionary mapping algorithm IDs to their respective functions.
     This centralizes the setup for all optimizers.
     """
-    # These are imported here to keep them optional dependencies
-    import pyswarms as ps
+    # This is imported here to keep it an optional dependency
     from scipy.optimize import direct
 
     mapping = {
@@ -148,7 +164,7 @@ def get_optimizer_mapping():
         '3': ('Diff-Evol',    run_diff_evol),
         '4': ('CMA-ES',       run_cmaes),
         '5': ('GA (PyGAD)',   run_ga),
-        '6': ('PSO',          lambda n, s: ps.single.GlobalBestPSO(n_particles=config.OPT_CFG['pso_options']['n_particles'], dimensions=len(config.PARAM_NAMES), options=config.OPT_CFG['pso_options'], bounds=(np.zeros(len(config.PARAM_NAMES)), np.ones(len(config.PARAM_NAMES)))).optimize(lambda X: np.array([objectives.objective_core_logic(x) for x in X]), iters=n//config.OPT_CFG['pso_options']['n_particles'], verbose=False)[0]),
+        '6': ('PSO',          run_pso),
         '7': ('Dual-Anneal',  run_dual_annealing),
         '8': ('Basin-Hop',    run_basinhopping),
         '9': ('DIRECT',       run_direct),

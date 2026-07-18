@@ -13,27 +13,34 @@ def calculate_db_loss(n_imag, wavelength_um):
     return (40 * np.pi / (wavelength_m * np.log(10))) * n_imag
 
 def run_sensitivity_check(best_x_norm):
-    """Performs a local sensitivity analysis around the best found point."""
-    epsilon = 0.01 
+    """Performs a local sensitivity analysis around the best found point.
+    The +/- perturbation for every parameter is evaluated in one parallel batch."""
+    epsilon = 0.01
     base_cost = objectives.objective_core_logic(best_x_norm)
-    sens_results = {}
-    for i, name in enumerate(config.PARAM_NAMES):
+
+    perturbed = []
+    for i in range(len(config.PARAM_NAMES)):
         x_up = np.array(best_x_norm); x_up[i] = np.clip(x_up[i] + epsilon, 0, 1)
         x_dn = np.array(best_x_norm); x_dn[i] = np.clip(x_dn[i] - epsilon, 0, 1)
-        
-        # Create copies to avoid modifying the array in place during subsequent loops
-        cost_up = objectives.objective_core_logic(np.copy(x_up))
-        cost_dn = objectives.objective_core_logic(np.copy(x_dn))
-        
+        perturbed.append(x_up)
+        perturbed.append(x_dn)
+
+    costs = objectives.evaluate_batch(np.array(perturbed))
+
+    sens_results = {}
+    for i, name in enumerate(config.PARAM_NAMES):
+        cost_up, cost_dn = costs[2 * i], costs[2 * i + 1]
         grad = (abs(cost_up - base_cost) + abs(cost_dn - base_cost)) / (2 * epsilon)
         sens_results[name] = grad
     return sens_results
 
 def run_tolerance_study(best_x_norm, n_samples=30):
-    """Estimates fabrication yield by adding noise to the best parameters."""
+    """Estimates fabrication yield by adding noise to the best parameters.
+    The noisy samples are evaluated in one parallel batch."""
     base_cost = objectives.objective_core_logic(best_x_norm)
-    threshold = base_cost * 1.25 
-    noisy_costs = [objectives.objective_core_logic(np.clip(best_x_norm + np.random.normal(0, 0.02, len(config.PARAM_NAMES)), 0, 1)) for _ in range(n_samples)]
+    threshold = base_cost * 1.25
+    samples = np.array([np.clip(best_x_norm + np.random.normal(0, 0.02, len(config.PARAM_NAMES)), 0, 1) for _ in range(n_samples)])
+    noisy_costs = objectives.evaluate_batch(samples)
     return (sum(1 for c in noisy_costs if c < threshold) / n_samples) * 100
 
 def plot_convergence(convergence_data, out_dir, filename="Convergence_Plot.pdf", max_evals=None):
@@ -64,7 +71,10 @@ def plot_convergence(convergence_data, out_dir, filename="Convergence_Plot.pdf",
         plt.legend()
         plt.grid(True, which="both", ls="--", alpha=0.5)
     plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, filename), format='pdf')
+
+    base_path = os.path.join(out_dir, filename.rsplit('.', 1)[0])
+    plt.savefig(base_path + ".pdf", format='pdf')
+    plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()
 
 def plot_fom_convergence(fom_data, out_dir, filename="FOM_Convergence_Plot.pdf", max_evals=None):
@@ -97,7 +107,10 @@ def plot_fom_convergence(fom_data, out_dir, filename="FOM_Convergence_Plot.pdf",
         plt.legend()
         plt.grid(True, which="both", ls="--", alpha=0.5)
     plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, filename), format='pdf')
+
+    base_path = os.path.join(out_dir, filename.rsplit('.', 1)[0])
+    plt.savefig(base_path + ".pdf", format='pdf')
+    plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()
 
 def plot_algorithm_ranking(rank_df, out_dir, filename="Algorithm_Ranking.pdf"):
@@ -129,7 +142,10 @@ def plot_algorithm_ranking(rank_df, out_dir, filename="Algorithm_Ranking.pdf"):
     ax2.tick_params(axis='x', rotation=45)
     
     plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, filename), format='pdf')
+
+    base_path = os.path.join(out_dir, filename.rsplit('.', 1)[0])
+    plt.savefig(base_path + ".pdf", format='pdf')
+    plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()
 
 def plot_dispersion_curve(x_norm, center_lambda_um, out_dir):
@@ -180,7 +196,10 @@ def plot_dispersion_curve(x_norm, center_lambda_um, out_dir):
     plt.grid(True, linestyle='--', alpha=0.6)
     plt.legend()
     plt.tight_layout()
-    plt.savefig(os.path.join(out_dir, "Dispersion_Curve.pdf"), format='pdf')
+
+    disp_path = os.path.join(out_dir, "Dispersion_Curve")
+    plt.savefig(disp_path + ".pdf", format='pdf')
+    plt.savefig(disp_path + ".jpg", format='jpg', dpi=300)
     plt.show()
 
 def generate_final_report(path, best_cost, best_phys, neff_real, neff_imag, loss_db, sens, yield_val, rank_df, is_valid, best_algo, prop_dist, gvd, gamma, k0, beta):

@@ -1,0 +1,244 @@
+# Code Architecture & Implementation Notes
+
+This document is for anyone modifying the code. It covers the module layout, the control/data
+flow through one benchmark run, the FDFD solver's internal implementation, and the
+parallelization design (including why it's scoped the way it is). For the physics being solved
+see `PHYSICS_METRICS.md`; for the optimizer wrappers and their config see
+`ALGORITHM_PARAMETERS.md`.
+
+## 1. Module Map
+
+```
+fdfd_benchmark_benchmark.py   entry point: orchestrates the round/algorithm loop, writes output
+        |
+        +-- fdfd_benchmark_config.py       loads fdfd_benchmark_config.json (module-level globals)
+        +-- fdfd_benchmark_optimizers.py   11 optimizer wrappers -> objectives.objective_core_logic
+        |         |
+        |         +-- fdfd_benchmark_objectives.py   cost functions + parallel batch evaluator
+        |                   |
+        |                   +-- fdfd_benchmark_simulation.py   builds geometry, calls the solver,
+        |                             |                         computes gamma/GVD/confinement
+        |                             +-- fdfd_2D_solver.py     the FDFD eigenmode solver (yee_grid)
+        |
+        +-- fdfd_benchmark_analysis.py     post-hoc sensitivity/tolerance study, plots, report
+        +-- fdfd_benchmark_plotting.py     field/structure visualization (plotFields)
+```
+
+`fdfd_benchmark_config.py` reads the JSON once at import time into module-level globals
+(`FULL_CFG`, `SIM_CFG`, `OPT_CFG`, `PARAM_NAMES`, `RAW_BOUNDS`, `NORM_BOUNDS`) — every other
+module does `import fdfd_benchmark_config as config` and reads these directly, so there is no
+config object passed around; it's process-wide shared state (this matters for the
+multiprocessing design, §5).
+
+## 2. Control Flow (One Benchmark Run)
+
+`fdfd_benchmark_benchmark.py:main()`:
+
+1. For each round $r$ (`optimization.n_rounds`) and each algorithm ID in `optimization.algorithms`:
+   * Reset `objectives.convergence_history`/`fom_history` (module-level lists).
+   * Call the optimizer wrapper: `func(n_evals, 42 + r)`.
+   * Truncate the recorded history to `n_evals` entries (population-based algorithms can slightly
+     overrun the budget — see `ALGORITHM_PARAMETERS.md` §5) and scale elapsed time accordingly.
+   * Record `{Algorithm, Round, Cost, Time, FOM, FDFD Calls, RunDir}` and per-run config/history
+     JSON snapshots into a per-run output directory.
+2. Pick the global best cost across all runs, look its parameter vector up in
+   `objectives.history_dict[best_cost]`.
+3. Re-solve the winning design at full fidelity, compute all physical metrics
+   (`PHYSICS_METRICS.md`), run the sensitivity check and fabrication-tolerance study, generate
+   plots, and write `Optimization_Summary.txt`.
+
+Every optimizer wrapper funnels every single FDFD evaluation through
+`objectives.objective_core_logic(x_norm) -> cost`, which is also where evaluation history gets
+recorded as a side effect (§4). This is the one chokepoint that makes the whole benchmark
+comparable across 11 very different optimization libraries.
+
+## 3. FDFD Solver Implementation (`fdfd_2D_solver.py`)
+
+`yee_grid.__init__` runs a fixed pipeline for every geometry evaluated:
+
+```
+calc_e            -> sample material function on the doubled-index grid
+calc_orth_vectors -> estimate interface normals at material boundaries (needs calc_boundaries/
+                      calc_coarse_avg first)
+calc_eavg         -> subpixel-average eps (real part) at boundary cells
+calc_tensor        -> build the anisotropic effective-medium tensor (fxx, fyy, fxy, fyx, fzz)
+calc_VU            -> discrete curl operators (Ux, Uy, Vx, Vy)
+calc_matrices       -> calc_sG (trivial identity blocks) + calc_sF (material-tensor sparse
+                        matrices) + calc_sQB (assembles the generalized eigenproblem Q, Bq)
+```
+
+then `.solve()` runs the shift-invert eigensolve and `calc_fields()` reconstructs
+$E_x,E_y,E_z,H_x,H_y,H_z$ from the eigenvector. See `PHYSICS_METRICS.md` §2-3 for what these
+steps mean physically; this section is about how they're coded.
+
+* **Doubled-index grid.** Rather than tracking each field component on its own staggered array,
+  the grid indexes run `0..2*Nx`/`0..2*Ny` and each field's physical location is a function of
+  that shared integer index (`xEx`, `yHz`, etc.), so a single `(i, j)` pair addresses the right
+  half-cell offset for whichever field you ask for.
+* **Geometry as an ordered shape list.** `calldicts` is a plain list of dicts (`'rectangle'` or
+  `'multilayer_rect'`); `calc_dist_e` paints them in order onto whatever `(x, y)` array it's
+  given, later entries overwriting earlier ones. This is deliberately generic — it's what lets
+  `calc_orth_vectors` estimate interface normals numerically (by re-evaluating the same painter
+  function around a probe circle) instead of needing a closed-form normal for each shape type.
+* **Sparse matrix construction.** `s_diags`/`s_diags_2D` build banded sparse matrices from
+  `(diagonal offset, value)` pairs; `pq(dq)` is the vectorized version of "for each point in the
+  grid, what's the flat index of its neighbor `dq` away" — it replaced a slower pure-Python
+  `pq_slow` loop that has since been removed (§6).
+* **Eigensolve cost.** For $N=100$ ($200\times200$ field grid), constructing one `yee_grid`
+  instance takes roughly 200 ms and the shift-invert `eigs` call another ~350 ms on a typical
+  desktop CPU — i.e. the eigensolve and the matrix-assembly pipeline are comparable in cost, and
+  both scale with every single objective-function evaluation, since a new `yee_grid` is built
+  from scratch for every candidate geometry (nothing is cached or incrementally updated between
+  evaluations).
+
+## 4. Objective Function Design (`fdfd_benchmark_objectives.py`)
+
+The objective functions are split into three layers, specifically to support both plain serial
+optimizers and the parallel batch evaluator without duplicating physics code:
+
+* **`_standard_core(x_norm)` / `_nonlinear_core(x_norm)`** — pure functions: build the solver,
+  solve, compute cost and FOM, return `(cost, fom_val)`. No global state is touched. These are
+  the functions that actually run inside worker processes.
+* **`objective_standard_logic` / `objective_nonlinear_logic`** — call the matching `_core`
+  function, then append the result to the module-level `history_dict` / `convergence_history` /
+  `fom_history`, and return just `cost` (the signature every optimizer library expects). This is
+  what every *serial* optimizer wrapper calls, directly or via `objective_core_logic`'s dispatch.
+* **`evaluate_batch(X, pool=None)`** — runs `_evaluate_pure` (which dispatches to whichever
+  `_core` function `objective_mode` selects) across a `multiprocessing.Pool`, then — back in the
+  *calling* process, after `pool.map` returns — replays the same history-recording side effects
+  that the serial path does. This last step matters: a worker process's writes to
+  `history_dict`/`convergence_history` are invisible to the parent process (separate memory), so
+  if the recording happened inside the worker instead, the benchmark's convergence plots and
+  "look up the winning parameter vector by its cost" logic would silently see nothing. Currently
+  `evaluate_batch` is used only by the post-hoc sensitivity/tolerance study
+  (`fdfd_benchmark_analysis.py`) — see §5 for why it isn't used inside the main per-algorithm
+  benchmark loop.
+
+## 5. Parallelization: What's Parallel, What Isn't, and Why
+
+`evaluate_batch` parallelizes cleanly because each FDFD solve is independent and CPU-bound. Two
+things constrain where it's actually used:
+
+* **Benchmark fairness.** The main per-algorithm loop measures wall-clock `Time` and compares it
+  across all 11 optimizers. Only PSO and Differential Evolution are naturally batchable
+  (population/generational algorithms); the other 9 evaluate one point at a time with sequential
+  dependency and cannot be parallelized the same way. Parallelizing just PSO/DE inside that loop
+  would give them an unfair multi-core advantage in the `Time` column, so `run_pso` and
+  `run_diff_evol` deliberately call `objective_core_logic` serially, same as every other wrapper.
+  `evaluate_batch` is instead used for the sensitivity/tolerance study, which runs once on the
+  already-decided winning design *after* the algorithm ranking is final — parallelizing it has no
+  effect on any algorithm's `Time` score. See `ALGORITHM_PARAMETERS.md` §4 for the full reasoning.
+* **BLAS thread oversubscription.** When `evaluate_batch` *is* used, each worker process runs its
+  own `yee_grid` construction and `eigs` solve, both of which call into NumPy/SciPy's linked BLAS
+  library. If BLAS is left to its default multi-threaded behavior, `N` worker processes each
+  spawning multiple BLAS threads oversubscribes the machine's cores and can make the "parallel"
+  run slower than serial. `_limit_blas_threads` (set as the `Pool`'s `initializer`) pins each
+  worker to a single BLAS thread (`OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`,
+  `NUMEXPR_NUM_THREADS` all set to `'1'`) so the process-level parallelism is what actually uses
+  the extra cores.
+* **Windows/`spawn` semantics.** This project's multiprocessing is exercised on Windows, where
+  `Pool` uses `spawn` rather than `fork` — each worker re-imports the whole module chain from
+  scratch (including re-reading `fdfd_benchmark_config.json`). Two consequences: (1) any function
+  passed to a `Pool` (`_evaluate_pure`, `_limit_blas_threads`) must be defined at module level so
+  it's picklable by reference; a lambda or nested function won't work. (2) `Pool(...)` must only
+  ever be constructed from code reached via an `if __name__ == "__main__":` guard in the entry
+  script — `fdfd_benchmark_benchmark.py` already has one, so anything called from `main()` is safe.
+
+## 6. Dead-Code / Performance Cleanups Already Applied
+
+* **Removed an unused `np.linalg.pinv`-based computation** in `yee_grid.calc_sF`. The code
+  previously computed `iFxx`, `iFyy`, `iFxy`, `iFyx` (the latter two via a full SVD-based matrix
+  pseudo-inverse of the `fxy`/`fyx` tensor arrays) on every single solver construction, but
+  nothing in the codebase ever read those attributes — only `iGxx`/`iGyy` (cheap identity
+  matrices) are used in `calc_sQB`. Profiling showed this was pure wasted work (~5-7% of
+  construction time); it's now gone with no change in solver output.
+* **Removed `yee_grid.pq_slow`**, an unused pure-Python predecessor of the vectorized `pq`.
+* The dominant cost in `yee_grid` construction is actually the per-boundary-point Python loops in
+  `calc_orth_vectors` and `calc_eavg` (~78% of construction time in profiling at $N=100$) — these
+  are candidates for vectorization (batching all boundary points into one `calc_dist_e` call
+  instead of one call per point) but have **not** been changed; they're noted here as the next
+  place to look if solver-construction speed becomes a bottleneck again.
+
+## 6b. Other Correctness Fixes Applied
+
+* **Subpixel tensor averaging was silently inert.** `calc_eavg` computed the boundary-averaged
+  permittivity values (`eavg_col`/`eiavg_col`) but the lines writing them back into
+  `self.eavg`/`self.eiavg` were commented out, so `averaging="tensor"` (the project default) was
+  actually running as plain staircased permittivity (equivalent to `averaging="none"`) in every
+  run of this project to date, while still paying the full cost of the boundary-averaging loop.
+  The write-back is now restored (`fdfd_2D_solver.py`, `calc_eavg`). This changes numerical
+  results for every geometry with a material interface (i.e. essentially all of them) — it is a
+  correctness fix, not a no-op.
+* **`Lx`/`Ly` are now read from config.** `simulation.get_solver_instance` previously hardcoded
+  the rectangular structure's domain to $2.0\times2.0\ \mu m$; it now reads
+  `simulation.Lx`/`Ly` from `fdfd_benchmark_config.json` (falling back to $2.0$ if unset). The
+  shipped config uses $1.5\times1.5\ \mu m$, so this is also a behavior change, not just a wiring
+  fix.
+
+## 7. PML Implementation
+
+`yee_grid` terminates the domain with a PML (`calc_pml_tensor`/`_pml_stretch` in
+`fdfd_2D_solver.py`); the physics is described in `PHYSICS_METRICS.md` §4. Notes for anyone
+touching this code:
+
+* **Implementation approach.** Rather than modifying the discrete curl operators (`Ux/Uy/Vx/Vy`)
+  directly, PML is folded into the existing material-tensor machinery: both the permittivity
+  tensor `F` (already built per-point by `calc_tensor` for subpixel smoothing, §CODE below) and
+  the permeability terms `iGxx`/`iGyy` (previously hardcoded to the $\mu_r=1$ identity in
+  `calc_sG`) get scaled by a complex coordinate-stretch factor. This reuses the solver's existing
+  anisotropic-tensor infrastructure instead of adding a second, parallel mechanism.
+* **The bug that took the longest to find:** `F` stores $\varepsilon^{-1}$ (an *inverted*
+  quantity — confirmed by how `calc_tensor` builds it purely from `1/eavg`/`eiavg` terms), while
+  `iGxx`/`iGyy` store $\mu_r$ *directly* (non-inverted — confirmed from the wave-equation term
+  $\omega^2\mu H$ that `calc_sQB` uses it in). Under the same coordinate stretch, an inverted and
+  a non-inverted tensor pick up **reciprocal** scale factors, not the same one. The first
+  implementation applied the identical scale factor to both, which breaks impedance matching at
+  the PML interface — symptom: a dense, ill-conditioned cluster of spurious eigenvalues near any
+  shift-invert target, occasionally including unphysical negative-loss (apparent gain) results.
+  `calc_sG` now explicitly takes the reciprocal (`1.0 / self.pml_gxx`, `1.0 / self.pml_gyy`) —
+  if this code is ever refactored, preserve that reciprocal relationship.
+* **Validation method used:** compare a small, PML-terminated domain against a much larger
+  domain with no PML at the *same grid spacing* (so the comparison isn't confounded by
+  resolution) — a sweep of `R0` at fixed `dPML` should vary the result smoothly and land close to
+  the large-domain reference at nearly every point. This caught both the reciprocal bug (results
+  were uniformly bad, not just occasionally) and the residual mode-selection issue below
+  (isolated bad points in an otherwise smooth, accurate sweep). If you change this code, rerun a
+  similar sweep before trusting it — a single "does it run" check is not sufficient here; PML
+  bugs frequently produce plausible-looking-but-wrong numbers rather than crashes.
+* **Known limitation, left unaddressed by design:** at isolated `R0`/`dPML`/domain-size
+  combinations, `eigs`' shift-invert search returns a different, spurious nearby eigenvalue
+  instead of the true guided mode (PML legitimately introduces more eigenvalues near the real
+  axis close to any target). A candidate fix (over-request eigenvalues and filter by
+  $\mathrm{Im}(n_{eff})\ge0$, since every material this project models is passive) was
+  implemented and then deliberately reverted at the project owner's request — `yee_grid.solve`
+  still requests exactly `nmodes` eigenvalues and trusts `eigs`' ordering, same as before PML
+  existed. If a PML-enabled result looks physically implausible (e.g. negative loss), that is the
+  known failure mode to check for.
+
+## 8. Known Implementation Quirks
+
+Worth knowing before changing anything nearby:
+
+* **Bare `except:` blocks** around every solver call (in both `_standard_core`/`_nonlinear_core`
+  and `yee_grid.solve`) collapse "the geometry is physically invalid" and "the solver code
+  crashed / library bug / out-of-memory" into the identical `cost = 1e6` result. If an algorithm
+  behaves oddly (e.g. every evaluation returns exactly `1e6`), check for a silent exception before
+  assuming it's a bad search region — the exception message currently isn't surfaced anywhere in
+  the objective-function path (`yee_grid.solve` does print a traceback; the objective wrappers do
+  not).
+* **`history_dict` is keyed by the cost value itself** (a `float`), not by an evaluation index or
+  parameter hash. If two evaluations ever produce the exact same float cost, the second silently
+  overwrites the first's stored parameter vector. This is how `best_x_norm` gets looked up
+  (`objectives.history_dict[best_cost]` in `fdfd_benchmark_benchmark.py`) — low risk with
+  continuous-valued costs, but worth knowing if you ever see the "winning design" not match the
+  best row in `Benchmark_Detailed_Metrics.csv`.
+* **`weights.W_S` and `weights.W_Ratio`** exist in the shipped `fdfd_benchmark_config.json` but
+  are not read by any code path (only `W_L`/`W_P` are used) — see `ALGORITHM_PARAMETERS.md` §1.
+
+## 9. Output Artifacts
+
+Each run of `fdfd_benchmark_benchmark.py` creates `Fiber_Opt_<timestamp>/` containing, per
+algorithm/round, a subdirectory with `config.json` (a full snapshot of the config used, for
+reproducibility) and `history.json` (truncated convergence/FOM history); and, at the top level,
+`Benchmark_Detailed_Metrics.csv`, the convergence/ranking/dispersion plots, and
+`Optimization_Summary.txt`/field plots for the overall winning design.

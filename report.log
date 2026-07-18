@@ -1,1 +1,7 @@
 2026-02-26 13:49:47,512 - matplotlib.font_manager - WARNING - findfont: Font family ['DejaVu Sans Display'] not found. Falling back to DejaVu Sans.
+2026-04-09 17:03:25,543 - root - INFO - [[0.0, 1.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0]]
+2026-04-09 17:07:44,605 - root - INFO - [[0.0, 1.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0]]
+2026-04-09 17:08:44,298 - matplotlib.font_manager - WARNING - findfont: Font family ['DejaVu Sans Display'] not found. Falling back to DejaVu Sans.
+2026-04-10 10:45:30,415 - root - INFO - [[0.0, 1.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0]]
+2026-04-10 10:51:00,931 - root - INFO - [[0.0, 1.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0]]
+2026-04-10 10:52:11,671 - matplotlib.font_manager - WARNING - findfont: Font family ['DejaVu Sans Display'] not found. Falling back to DejaVu Sans.

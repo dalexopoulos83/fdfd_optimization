@@ -69,9 +69,34 @@ def plot_benchmark_metrics(output_dir):
     plt.tight_layout(rect=[0, 0.03, 1, 0.97]) # Adjusted rect for suptitle
     
     # 7. Save Output
-    output_filename = csv_path.replace('.csv', '_Summary_Plots.pdf')
-    plt.savefig(output_filename, format='pdf')
-    print(f"✅ Analysis complete. Plot saved to: {os.path.abspath(output_filename)}")
+    base_summary_name = csv_path.replace('.csv', '_Summary_Plots')
+    plt.savefig(base_summary_name + ".pdf", format='pdf')
+    plt.savefig(base_summary_name + ".jpg", format='jpg', dpi=300)
+    print(f"✅ Summary plots saved (PDF/JPG).")
+
+    # 7.1 Separate Plot: Average Cost
+    fig_cost, ax_cost = plt.subplots(figsize=(10, 7))
+    ax_cost.bar(summary.index, summary['mean'], yerr=summary['std'], capsize=5, color='skyblue', edgecolor='black', alpha=0.8)
+    ax_cost.set_title('Mean Cost per Algorithm (Lower is Better)', fontsize=14)
+    ax_cost.set_ylabel('Cost Value')
+    plt.xticks(rotation=30)
+    plt.tight_layout()
+    cost_path = os.path.join(output_dir, "Separate_Average_Cost")
+    fig_cost.savefig(cost_path + ".pdf", format='pdf')
+    fig_cost.savefig(cost_path + ".jpg", format='jpg', dpi=300)
+    plt.close(fig_cost)
+
+    # 7.2 Separate Plot: Average Execution Time
+    fig_time, ax_time = plt.subplots(figsize=(10, 7))
+    ax_time.bar(time_summary.index, time_summary, color='salmon', edgecolor='black', alpha=0.8)
+    ax_time.set_title('Average Execution Time per Algorithm', fontsize=14)
+    ax_time.set_ylabel('Time (seconds)')
+    plt.xticks(rotation=30)
+    plt.tight_layout()
+    time_path = os.path.join(output_dir, "Separate_Average_Time")
+    fig_time.savefig(time_path + ".pdf", format='pdf')
+    fig_time.savefig(time_path + ".jpg", format='jpg', dpi=300)
+    plt.close(fig_time)
     
     # 8. Reconstruct and plot convergence data from individual run logs
     print("Reconstructing convergence plots from detailed run logs...")

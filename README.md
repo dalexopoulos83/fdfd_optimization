@@ -12,6 +12,7 @@ This project provides a benchmarking framework for optimizing photonic waveguide
 *   **`fdfd_benchmark_analysis.py`**: Post-processing, sensitivity analysis, and report generation.
 *   **`fdfd_benchmark_plotting.py`**: Visualization tools for fields and convergence curves.
 *   **`fdfd_2D_solver.py`**: The core Maxwell's equations solver engine.
+*   **`CODE_ARCHITECTURE.md`**: Module layout, solver internals, and parallelization design.
 *   **`ALGORITHM_PARAMETERS.md`**: Detailed explanation of optimizer configuration.
 *   **`PHYSICS_METRICS.md`**: Definitions of physical quantities (Loss, Gamma, FOM).
 *   **`REPEATABILITY_METRIC.md`**: Explanation of how algorithm consistency is measured.

@@ -83,6 +83,7 @@ def plotFields(Y, NN, nmodes, ploting_mode, Nx, Ny, Lx, Ly, i, title, file_name,
         draw_structure_boundaries(Y, ax=ax)
         if saveFile:
             plt.savefig(f"{file_name}_{label}.pdf", format='pdf')
+            plt.savefig(f"{file_name}_{label}.jpg", format='jpg', dpi=300)
         plt.show()
 
     # Profile Plot
@@ -109,6 +110,7 @@ def plotFields(Y, NN, nmodes, ploting_mode, Nx, Ny, Lx, Ly, i, title, file_name,
             
     if saveFile:
         plt.savefig(f"{file_name}_Profile.pdf", format='pdf')
+        plt.savefig(f"{file_name}_Profile.jpg", format='jpg', dpi=300)
     plt.show()
 
     # Structure Plot
@@ -120,6 +122,7 @@ def plotFields(Y, NN, nmodes, ploting_mode, Nx, Ny, Lx, Ly, i, title, file_name,
     draw_structure_boundaries(Y, ax=ax)
     if saveFile:
         plt.savefig(f"{file_name}_Structure.pdf", format='pdf')
+        plt.savefig(f"{file_name}_Structure.jpg", format='jpg', dpi=300)
     plt.show()
 
     # Imaginary part of Structure
@@ -131,4 +134,5 @@ def plotFields(Y, NN, nmodes, ploting_mode, Nx, Ny, Lx, Ly, i, title, file_name,
     draw_structure_boundaries(Y, ax=ax)
     if saveFile:
         plt.savefig(f"{file_name}_Structure_Imag.pdf", format='pdf')
+        plt.savefig(f"{file_name}_Structure_Imag.jpg", format='jpg', dpi=300)
     plt.show()
