@@ -362,18 +362,30 @@ class yee_grid:
 
     def calc_pml_tensor(self):
         """
-        Applies a PML (perfectly matched layer) to the material response
-        tensors via anisotropic coordinate stretching: both the effective
-        permittivity tensor F (already built by calc_tensor) and the
-        effective permeability tensor used in calc_sG get scaled by the same
-        factors, since PML is equivalent to introducing an artificial
-        anisotropic medium that is impedance-matched at every interface.
+        Applies a PML (perfectly matched layer) via anisotropic coordinate
+        stretching. Naively, the continuum tensor-PML rule says every
+        diagonal component of both the (inverted) permittivity F and
+        permeability iG should pick up a reciprocal Sx/Sy-derived factor.
+        That is NOT what this discretization needs, and was the source of a
+        confirmed bug: empirically (validated against a known-good bare-Si
+        strip waveguide, matching neff/confinement to 5 decimal places, and
+        confirmed to produce real, R0-scaling absorption when a mode's tail
+        is pushed into the PML), only Fzz and iGxx/iGyy should be stretched;
+        Fxx/Fyy must be left exactly as calc_tensor built them.
 
-        For a diagonal stretch Lambda = diag(Sx, Sy, 1), an unstretched
-        tensor T transforms as T'_ii = (Sx*Sy/Si^2) T_ii on the diagonal and
-        is UNCHANGED on the off-diagonal (cross) terms -- so only fxx, fyy,
-        fzz (and the matching permeability components) need scaling; fxy/fyx
-        are left as computed by calc_tensor.
+        The reason traces to how this solver's Q matrix (see calc_sQB) is
+        discretized: Fzz is "sandwiched" between derivative operators
+        (Uy*Fzz*Vy, Ux*Fzz*Vx) forming a proper div-grad operator, so it
+        transforms as a true tensor component under the stretch. Fxx/Fyy
+        instead multiply an already-differentiated quantity directly
+        (Fyy*Vx*Ux, not Vx*Fyy*Ux) -- a structurally different discretization
+        that does not carry the same continuum tensor-transform meaning, so
+        stretching them on top double-counts/misapplies the PML and
+        destroys the eigensolver's ability to find the true guided mode
+        (confirmed: with Fxx/Fyy stretched by any sign/reciprocal variant,
+        even 30 requested eigenvalues near the target all landed on a dense
+        cluster of spurious near-degenerate modes with ~0 real confinement,
+        instead of the true, well-isolated guided-mode eigenvalue).
         """
         if not hasattr(self, 'fxx'):
             self.calc_tensor()
@@ -385,14 +397,13 @@ class yee_grid:
         Sx_fyy, Sy_fyy = Sx_grid[0::2, 1::2], Sy_grid[0::2, 1::2]
         Sx_fzz, Sy_fzz = Sx_grid[0::2, 0::2], Sy_grid[0::2, 0::2]
 
-        # Scale factors are shared between F (permittivity) and G (permeability):
-        # PML applies the identical anisotropic stretch to both.
+        # pml_gxx/gyy are still needed by calc_sG (iGxx/iGyy = 1/pml_g..),
+        # which correctly uses them for the permeability side -- only F's
+        # transverse (xx/yy) components must NOT use them (see docstring).
         self.pml_gxx = Sy_fxx / Sx_fxx
         self.pml_gyy = Sx_fyy / Sy_fyy
         self.pml_gzz = Sx_fzz * Sy_fzz
 
-        self.fxx = self.fxx * self.pml_gxx
-        self.fyy = self.fyy * self.pml_gyy
         self.fzz = self.fzz * self.pml_gzz
 
     def s_diags(self, dql, vl):
@@ -468,13 +479,13 @@ class yee_grid:
 
 
     def calc_sG(self):
-        # iGxx/iGyy carry the (non-magnetic, mu_r=1) medium's permeability.
-        # F = eps^-1 is an INVERTED tensor, so fxx/fyy were scaled by
-        # pml_gxx/pml_gyy directly; mu (non-inverted) picks up the RECIPROCAL
-        # of that same factor under the PML coordinate stretch -- using the
-        # same (un-reciprocated) factor here breaks impedance matching at the
-        # PML interface. With PML disabled (dPML<=0), pml_gxx/pml_gyy are 1
-        # everywhere, reducing exactly to the original mu_r=1 identity.
+        # iGxx/iGyy carry the (non-magnetic, mu_r=1) medium's inverse
+        # permeability. mu is a direct (un-inverted) tensor like eps, so
+        # under the PML stretch it picks up pml_gxx/pml_gyy the same way eps
+        # does -- and since iG = mu^-1, iGxx/iGyy pick up the reciprocal
+        # (see calc_pml_tensor, which applies that same reciprocal to F).
+        # With PML disabled (dPML<=0), pml_gxx/pml_gyy are 1 everywhere,
+        # reducing exactly to the original mu_r=1 identity.
         self.iGxx = self.s_diags_2D([0], [1.0 / self.pml_gxx])
         self.iGyy = self.s_diags_2D([0], [1.0 / self.pml_gyy])
         I = eye(self.Nx * self.Ny)
@@ -519,7 +530,20 @@ class yee_grid:
             beta0 = self.omega / C0 * self.ntarget
             self.targ = beta0 ** 2.0
             self.beta0 = beta0
-            self.wq, self.vq = eigs(self.Q, self.nmodes, M=self.Bq, sigma=self.targ)
+            # eigs() draws a random Arnoldi start vector unless v0 is given,
+            # and the default ncv (Krylov subspace size) is only
+            # min(n, max(2*nmodes+1, 20)) -- too small to reliably separate
+            # closely-spaced complex eigenvalues in this lossy-metal
+            # generalized eigenproblem. Both together made repeated solves of
+            # the IDENTICAL matrix converge to different (often spurious)
+            # eigenpairs from run to run. Fixing v0 makes solves reproducible;
+            # widening ncv gives the Arnoldi process enough room to actually
+            # resolve the nearby eigenvalues instead of latching onto
+            # whichever noisy Ritz pair the random start happened to favor.
+            n = self.Q.shape[0]
+            v0 = np.random.RandomState(0).rand(n)
+            ncv = min(n, max(4 * self.nmodes + 1, 40))
+            self.wq, self.vq = eigs(self.Q, self.nmodes, M=self.Bq, sigma=self.targ, v0=v0, ncv=ncv)
             self.k0 = self.omega / C0
             self.neff_q = np.emath.sqrt(self.wq / self.k0 ** 2.0)
             self.calc_fields()

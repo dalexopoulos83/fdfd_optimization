@@ -1,5 +1,4 @@
 import numpy as np
-import pygad
 from scipy.optimize import basinhopping, dual_annealing, differential_evolution, minimize, shgo
 
 import fdfd_benchmark_config as config
@@ -7,6 +6,8 @@ import fdfd_benchmark_objectives as objectives
 
 def run_ga(n, s):
     """Wrapper for the PyGAD Genetic Algorithm."""
+    import pygad
+
     num_params = len(config.PARAM_NAMES)
     ga_params = config.OPT_CFG.get('params', {}).get('ga_options', {'sol_per_pop': 20})
     sol_per_pop = ga_params.get('sol_per_pop', 20)
@@ -131,7 +132,7 @@ def run_pso(n, s):
 
     cost, _ = optimizer.optimize(
         lambda X: np.array([objectives.objective_core_logic(x) for x in X]),
-        iters=n // n_particles, verbose=False)
+        iters=max(1, n // n_particles), verbose=False)
     return cost
 
 def run_cmaes(n, s):
@@ -155,9 +156,6 @@ def get_optimizer_mapping():
     Returns a dictionary mapping algorithm IDs to their respective functions.
     This centralizes the setup for all optimizers.
     """
-    # This is imported here to keep it an optional dependency
-    from scipy.optimize import direct
-
     mapping = {
         '1': ('Bayesian-GP',  lambda n, s: run_bayesian_opt(n, s, 'GP')),
         '2': ('SHGO',         run_shgo),

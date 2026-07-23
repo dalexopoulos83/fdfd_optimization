@@ -163,9 +163,6 @@ def main():
     analysis.plot_lp_convergence(lp_data, out_dir, filename="Lp_Convergence_Plot.pdf")
     analysis.plot_algorithm_ranking(rank_summary, out_dir, filename="Algorithm_Ranking.pdf")
 
-    # Generate Dispersion Curve for the best result
-    analysis.plot_dispersion_curve(best_x_norm, config.SIM_CFG['wavelength'], out_dir)
-
     # Generate Final Report (Console + File)
     report_path = os.path.join(out_dir, "Optimization_Summary.txt")
     analysis.generate_final_report(report_path, best_cost, dict(zip(config.PARAM_NAMES, simulation.denormalize(best_x_norm))), 
@@ -173,9 +170,50 @@ def main():
 
     # Plot the fields of the winning design
     print("🖼️  Generating final field plots...")
-    plotting.plotFields(win_solver, np.array([0]), config.SIM_CFG['nmodes'], best_mode, config.SIM_CFG['N'], config.SIM_CFG['N'], 
-                        config.SIM_CFG['Lx'], config.SIM_CFG['Ly'], 0, "Optimized_Design", 
+    plotting.plotFields(win_solver, np.array([0]), config.SIM_CFG['nmodes'], best_mode, config.SIM_CFG['N'], config.SIM_CFG['N'],
+                        config.SIM_CFG['Lx'], config.SIM_CFG['Ly'], 0, "Optimized_Design",
                         os.path.join(out_dir, "FieldPlot"), True, radii=radii)
+
+    # 6. Per-Algorithm Best Designs: matrix + combined field/profile comparison
+    print("\n📐 Analyzing best design per algorithm...")
+    best_per_algo = df.loc[df.groupby('Algorithm')['Cost'].idxmin()]
+
+    matrix_rows = []
+    field_entries = []
+    for _, row in best_per_algo.iterrows():
+        algo_name = row['Algorithm']
+        algo_cost = row['Cost']
+        algo_x_norm = objectives.history_dict[algo_cost]
+
+        algo_solver, algo_radii = simulation.get_solver_instance(algo_x_norm)
+        algo_solver.solve()
+        _, _, algo_valid, algo_mode = simulation.calculate_power_confinement(algo_solver, *algo_radii)
+        algo_neff_real = np.real(algo_solver.neff_q[algo_mode])
+        algo_neff_imag = np.abs(np.imag(algo_solver.neff_q[algo_mode]))
+        algo_loss_db = analysis.calculate_db_loss(algo_neff_imag, config.SIM_CFG['wavelength'])
+        algo_prop_dist = config.SIM_CFG['wavelength'] / (4 * np.pi * algo_neff_imag) if algo_neff_imag > 1e-12 else 0.0
+        algo_gamma = simulation.calculate_gamma_vectorial(algo_solver, algo_mode, algo_radii, config.SIM_CFG['wavelength'])
+
+        algo_phys = dict(zip(config.PARAM_NAMES, simulation.denormalize(algo_x_norm)))
+        matrix_row = {'Algorithm': algo_name, **algo_phys}
+        if 'material_selector' in algo_phys and 'materials_list' in config.SIM_CFG:
+            idx = int(np.clip(np.floor(algo_phys['material_selector']), 0, len(config.SIM_CFG['materials_list']) - 1))
+            matrix_row['Material'] = config.SIM_CFG['materials_list'][idx]['name']
+        matrix_row.update({
+            'Cost': algo_cost, 'neff_real': algo_neff_real, 'neff_imag': algo_neff_imag,
+            'Loss_dB_per_m': algo_loss_db, 'Prop_Length_um': algo_prop_dist,
+            'Gamma': algo_gamma, 'FOM': algo_gamma * algo_prop_dist, 'Mode_Valid': algo_valid,
+        })
+        matrix_rows.append(matrix_row)
+
+        field_entries.append({'name': algo_name, 'solver': algo_solver, 'mode': algo_mode, 'radii': algo_radii})
+
+    best_designs_df = pd.DataFrame(matrix_rows)
+    analysis.render_best_designs_matrix(best_designs_df, out_dir, filename="Best_Designs_Matrix")
+
+    print("🖼️  Generating combined per-algorithm field/profile comparison plots...")
+    plotting.plot_combined_normalized_fields(field_entries, out_dir, filename="Combined_NormalizedE_Fields")
+    plotting.plot_combined_profiles(field_entries, out_dir, filename="Combined_Profiles")
 
     print("\n✅ Benchmark complete.")
 

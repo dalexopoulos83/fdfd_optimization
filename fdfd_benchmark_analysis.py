@@ -170,58 +170,29 @@ def plot_algorithm_ranking(rank_df, out_dir, filename="Algorithm_Ranking.pdf"):
     plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()
 
-def plot_dispersion_curve(x_norm, center_lambda_um, out_dir):
-    """Calculates and plots GVD over a wavelength range."""
-    span_nm = 50
-    span_um = span_nm / 1000.0
-    num_points = 21
-    
-    lambdas_um = np.linspace(center_lambda_um - span_um, center_lambda_um + span_um, num_points)
-    neffs = []
-    
-    print(f"Calculating Dispersion Curve over {len(lambdas_um)} points...")
-    
-    for l in lambdas_um:
-        s, radii = simulation.get_solver_instance(x_norm, wavelength=l)
-        if s is None:
-            neffs.append(np.nan)
-            continue
-        try:
-            s.solve()
-            *_, best_mode = simulation.calculate_power_confinement(s, *radii)
-            neffs.append(np.real(s.neff_q[best_mode]))
-        except:
-            neffs.append(np.nan)
-            
-    neffs = np.array(neffs)
-    valid_mask = ~np.isnan(neffs)
-    if np.sum(valid_mask) < 3:
-        print("Not enough valid points to plot dispersion.")
-        return
+def render_best_designs_matrix(matrix_df, out_dir, filename="Best_Designs_Matrix"):
+    """Saves the per-algorithm best-design matrix as CSV and as a rendered table image."""
+    csv_path = os.path.join(out_dir, filename + ".csv")
+    matrix_df.to_csv(csv_path, index=False)
 
-    l_valid = lambdas_um[valid_mask]
-    n_valid = neffs[valid_mask]
-    
-    d1 = np.gradient(n_valid, l_valid)
-    d2 = np.gradient(d1, l_valid)
-    
-    l_m = l_valid * 1e-6
-    d2_si = d2 * 1e12
-    D_si = -(l_m / config.C0) * d2_si
-    D_eng = D_si * 1e6
-    
-    plt.figure(figsize=(8, 6))
-    plt.plot(l_valid * 1000, D_eng, 'r-o', label='GVD', linewidth=2, markersize=6)
-    plt.xlabel('Wavelength (nm)')
-    plt.ylabel('Dispersion (ps/nm/km)')
-    plt.title(f'Group Velocity Dispersion vs Wavelength\n(Center: {center_lambda_um*1000:.1f} nm)')
-    plt.grid(True, linestyle='--', alpha=0.6)
-    plt.legend()
+    n_rows, n_cols = matrix_df.shape
+    fig_height = 0.6 * (n_rows + 1)
+    fig, ax = plt.subplots(figsize=(max(10, 1.6 * n_cols), max(2.5, fig_height)))
+    ax.axis('off')
+
+    cell_text = [[f"{v:.4g}" if isinstance(v, (int, float, np.floating)) and not isinstance(v, (bool, np.bool_)) else str(v)
+                  for v in row]
+                 for row in matrix_df.itertuples(index=False)]
+    table = ax.table(cellText=cell_text, colLabels=matrix_df.columns, loc='center', cellLoc='center')
+    table.auto_set_font_size(False)
+    table.set_fontsize(9)
+    table.scale(1, 1.6)
+    ax.set_title('Best Design per Algorithm', fontweight='bold', pad=20)
     plt.tight_layout()
 
-    disp_path = os.path.join(out_dir, "Dispersion_Curve")
-    plt.savefig(disp_path + ".pdf", format='pdf')
-    plt.savefig(disp_path + ".jpg", format='jpg', dpi=300)
+    base_path = os.path.join(out_dir, filename)
+    plt.savefig(base_path + ".pdf", format='pdf')
+    plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()
 
 def generate_final_report(path, best_cost, best_phys, neff_real, neff_imag, loss_db, sens, yield_val, rank_df, is_valid, best_algo, prop_dist, gvd, gamma, k0, beta):

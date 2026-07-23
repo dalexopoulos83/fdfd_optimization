@@ -37,6 +37,7 @@ def get_solver_instance(x_norm, wavelength=None):
 
         n_si = 3.47
         n_sio2 = 1.444
+        n_ddmebt = config.SIM_CFG.get('n_ddmebt', 1.8)
         n_air = 1.0
         Lx = config.SIM_CFG.get('Lx', 2.0)
         Ly = config.SIM_CFG.get('Ly', 2.0)
@@ -46,7 +47,7 @@ def get_solver_instance(x_norm, wavelength=None):
             {'type': 'rectangle', 'x1': -np.inf, 'x2': +np.inf, 'y1': -np.inf, 'y2': 0.0, 'e_value_inside': n_sio2**2},
             {'type': 'multilayer_rect', 'x0': 0.0, 'y0': 0.0, 'width': w_wg, 'layers': [
                  {'height': h_si, 'e_value_inside': n_si**2},
-                 {'height': h_spacer, 'e_value_inside': n_sio2**2},
+                 {'height': h_spacer, 'e_value_inside': n_ddmebt**2},
                  {'height': h_metal, 'e_value_inside': n3_complex**2}
             ]}
         ]
@@ -90,6 +91,18 @@ def calculate_power_confinement(Y_solver, *geom_params):
         mask_clad = (Y < 0)
         mask_edge = (Y > (h_si + h_spacer + h_metal + 0.2))
 
+    # A mode only counts as "valid" if the spacer/slot holds a real,
+    # non-negligible share of the energy, not merely if its peak pixel edges
+    # out the core's peak (the old `I_target_max > I_core_max` check passed
+    # even when the spacer held a vanishing fraction of the total field).
+    # With the PML fix in fdfd_2D_solver.py, genuine designs across the
+    # bounds space land anywhere from a few percent up to ~50-60% spacer
+    # confinement -- these are all real, physically valid modes (just not
+    # all optimal), so validity only needs to rule out the near-zero
+    # (<0.01%) spurious modes the broken PML used to produce, not gate on
+    # dominance over the rest of the structure.
+    min_confinement_fraction = config.SIM_CFG.get('min_confinement_fraction', 0.01)
+
     # Iterate over all modes to find the best one
     for m in range(Y_solver.nmodes):
         try:
@@ -98,12 +111,9 @@ def calculate_power_confinement(Y_solver, *geom_params):
             if P_tot == 0 or np.isnan(P_tot): continue
 
             conf = np.sum(E_sq[mask_target]) * Dx * Dy / P_tot
-            
+
             if True: # Rectangular Logic
-                I_target_max = np.max(E_sq[mask_target]) if np.any(mask_target) else 0.0
-                I_core_max = np.max(E_sq[mask_core]) if np.any(mask_core) else 0.0
-                
-                is_valid = I_target_max > I_core_max
+                is_valid = conf > min_confinement_fraction
                 metric = conf
                 selection_score = conf + (10.0 if is_valid else 0.0)
 
@@ -166,6 +176,7 @@ def calculate_gamma_vectorial(Y_solver, mode_idx, geom_params, wavelength_um):
         w_wg, h_si, h_spacer, h_metal = geom_params
         n_si = 3.47
         n_sio2 = 1.444
+        n_ddmebt = config.SIM_CFG.get('n_ddmebt', 1.8)
         n_metal_real = config.SIM_CFG.get('n3_real', 0.1453)
 
         n_real_grid[Y_grid < 0] = n_sio2
@@ -174,7 +185,9 @@ def calculate_gamma_vectorial(Y_solver, mode_idx, geom_params, wavelength_um):
         n2_grid[mask_si] = config.SIM_CFG.get('n2_si', 4.5e-18)
         rho_grid[mask_si] = config.SIM_CFG.get('rho_si', 1.27)
         mask_spacer = (X >= -w_wg/2) & (X <= w_wg/2) & (Y_grid >= h_si) & (Y_grid < h_si + h_spacer)
-        n_real_grid[mask_spacer] = n_sio2
+        n_real_grid[mask_spacer] = n_ddmebt
+        n2_grid[mask_spacer] = config.SIM_CFG.get('n2_ddmebt', 1.7e-17)
+        rho_grid[mask_spacer] = config.SIM_CFG.get('rho_ddmebt', 1.0)
         mask_metal = (X >= -w_wg/2) & (X <= w_wg/2) & (Y_grid >= h_si + h_spacer) & (Y_grid < h_si + h_spacer + h_metal)
         n_real_grid[mask_metal] = n_metal_real
     
@@ -185,10 +198,20 @@ def calculate_gamma_vectorial(Y_solver, mode_idx, geom_params, wavelength_um):
     Hx, Hy = Y_solver.hx[mode_idx], Y_solver.hy[mode_idx]
 
     # Denominator
+    # gamma = k0 * eps0_div_mu0 * numerator / denominator is scale-invariant:
+    # eigs() returns eigenvectors with an arbitrary (non-physical) norm, so E
+    # and H here can be many orders of magnitude smaller than "real" V/m or
+    # A/m fields -- but numerator ~ |E|^4 and denominator ~ (E*H)^2 both scale
+    # as (arbitrary factor)^4, so the ratio is unaffected regardless of that
+    # scale. A magnitude-based cutoff like `denominator < 1e-60` is therefore
+    # wrong here: it silently zeroed out gamma for essentially every design,
+    # since these fields routinely land in the 1e-70 to 1e-90 range. The only
+    # real failure mode is an exact/degenerate zero (no net power flow) or a
+    # non-finite result, which is what this guards against instead.
     Sz_complex = Ex * np.conj(Hy) - Ey * np.conj(Hx)
     integral_Sz_complex = np.sum(Sz_complex) * Dx_m * Dy_m
     denominator = np.abs(integral_Sz_complex)**2
-    if denominator < 1e-60: return 0.0
+    if denominator == 0 or not np.isfinite(denominator): return 0.0
 
     # Numerator
     E_sq_abs = np.abs(Ex)**2 + np.abs(Ey)**2 + np.abs(Ez)**2
