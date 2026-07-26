@@ -1,4 +1,5 @@
 import numpy as np
+from scipy.special import expit
 import fdfd_benchmark_config as config
 
 try:
@@ -91,17 +92,16 @@ def calculate_power_confinement(Y_solver, *geom_params):
         mask_clad = (Y < 0)
         mask_edge = (Y > (h_si + h_spacer + h_metal + 0.2))
 
-    # A mode only counts as "valid" if the spacer/slot holds a real,
-    # non-negligible share of the energy, not merely if its peak pixel edges
-    # out the core's peak (the old `I_target_max > I_core_max` check passed
-    # even when the spacer held a vanishing fraction of the total field).
-    # With the PML fix in fdfd_2D_solver.py, genuine designs across the
-    # bounds space land anywhere from a few percent up to ~50-60% spacer
-    # confinement -- these are all real, physically valid modes (just not
-    # all optimal), so validity only needs to rule out the near-zero
-    # (<0.01%) spurious modes the broken PML used to produce, not gate on
-    # dominance over the rest of the structure.
-    min_confinement_fraction = config.SIM_CFG.get('min_confinement_fraction', 0.01)
+    # A mode only counts as "valid" if the spacer/slot field is genuinely
+    # stronger than the rest of the structure combined, not merely if its
+    # peak pixel edges out the core's peak (the old `I_target_max >
+    # I_core_max` check passed even when the spacer held a vanishing
+    # fraction of the total field) and not merely if it clears a low floor
+    # (a low floor let the optimizer chase Lp/gamma with a field that barely
+    # touches the spacer at all -- not a physically meaningful slot mode).
+    # min_confinement_margin=1.2 requires the target to hold at least 20%
+    # more energy than everywhere else combined (conf > ~54.5% of total).
+    min_confinement_margin = config.SIM_CFG.get('min_confinement_margin', 1.2)
 
     # Iterate over all modes to find the best one
     for m in range(Y_solver.nmodes):
@@ -113,7 +113,8 @@ def calculate_power_confinement(Y_solver, *geom_params):
             conf = np.sum(E_sq[mask_target]) * Dx * Dy / P_tot
 
             if True: # Rectangular Logic
-                is_valid = conf > min_confinement_fraction
+                conf_rest = 1.0 - conf
+                is_valid = conf > min_confinement_margin * conf_rest
                 metric = conf
                 selection_score = conf + (10.0 if is_valid else 0.0)
 
@@ -124,6 +125,27 @@ def calculate_power_confinement(Y_solver, *geom_params):
         except: continue
 
     return best_res[0], best_res[1], best_res[2], best_idx
+
+def calc_confinement_penalty(conf):
+    """
+    Smooth (sigmoid) stand-in for the hard `if not is_valid: cost += 2000`
+    step, for use in the optimizer's cost function only (the `is_valid`
+    boolean from calculate_power_confinement, used for reporting/plots,
+    still applies the exact same hard threshold).
+
+    A hard step makes the finite-difference gradient that L-BFGS-B (and any
+    other local/gradient-based search) relies on meaningless right at the
+    validity boundary -- a design at 54.4% confinement and one at 54.6% are
+    physically almost identical, but differ in cost by ~2000. This ramps
+    smoothly through the exact same threshold (conf > margin*(1-conf))
+    instead, via a sigmoid centered on that boundary, so local search can
+    follow a slope toward validity rather than hitting a wall.
+    """
+    margin = config.SIM_CFG.get('min_confinement_margin', 1.2)
+    steepness = config.SIM_CFG.get('confinement_penalty_steepness', 20.0)
+    slack = conf - margin * (1.0 - conf)
+    gate = expit(-steepness * slack)
+    return 2000.0 * gate
 
 def calculate_gvd(x_norm, center_lambda_um):
     """Calculates Group Velocity Dispersion (GVD) in ps/(nm*km)."""

@@ -44,9 +44,8 @@ def _standard_core(x_norm):
 
         cost = (weights['W_L'] * np.imag(s.neff_q[best_mode]) * 1e4) - (weights['W_P'] * p_metric)
 
-        # HARD PENALTY for invalid modes
-        if not is_valid:
-            cost += 2000.0
+        # Smooth penalty for low-confinement modes (see calc_confinement_penalty)
+        cost += simulation.calc_confinement_penalty(conf)
 
         cost = 1e6 if np.isnan(cost) else cost
 
@@ -89,7 +88,7 @@ def _nonlinear_core(x_norm):
         if s is None: return 1e6, 0.0, 0.0, 0.0
         s.solve()
         # Reuse confinement logic to find the best mode and check validity
-        _conf, _metric, is_valid, best_mode = simulation.calculate_power_confinement(s, *radii)
+        conf, _metric, is_valid, best_mode = simulation.calculate_power_confinement(s, *radii)
 
         # Calculate Physics Metrics
         neff_imag = np.abs(np.imag(s.neff_q[best_mode]))
@@ -111,9 +110,8 @@ def _nonlinear_core(x_norm):
         score_g = np.log10(gamma + LOG_EPSILON)
         cost = -1.0 * (w_p * score_p + w_g * score_g)
 
-        # Penalty for invalid modes
-        if not is_valid:
-             cost += 2000.0
+        # Smooth penalty for low-confinement modes (see calc_confinement_penalty)
+        cost += simulation.calc_confinement_penalty(conf)
 
         cost = 1e6 if np.isnan(cost) else cost
 
