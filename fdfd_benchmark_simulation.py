@@ -91,15 +91,29 @@ def calculate_power_confinement(Y_solver, *geom_params):
         mask_core = (X >= x_min) & (X <= x_max) & (Y >= 0) & (Y <= h_si)
         mask_clad = (Y < 0)
         mask_edge = (Y > (h_si + h_spacer + h_metal + 0.2))
+        # The confinement test spans BOTH waveguides -- the photonic one
+        # (Si core, mask_core) and the plasmonic one (spacer/gap,
+        # mask_target) -- not the gap alone. Gating validity on the gap
+        # alone forced the optimizer to drain energy out of the Si core to
+        # satisfy it, which collapses the mode onto the pure-SPP branch
+        # (confirmed: a design with 62.6% gap/19.2% core confinement had
+        # Lp=4.8um, on par with a bare metal-dielectric plasmonic mode, not
+        # a hybrid one). A genuine hybrid mode should keep most of its
+        # energy somewhere in the guiding stack (core+gap combined) rather
+        # than leaking into the cladding/substrate/background -- how that
+        # energy splits between core and gap is then left for the cost
+        # function's own Lp/gamma tradeoff to discover, instead of being
+        # dictated by the validity gate.
+        mask_waveguide = mask_target | mask_core
 
-    # A mode only counts as "valid" if the spacer/slot field is genuinely
-    # stronger than the rest of the structure combined, not merely if its
-    # peak pixel edges out the core's peak (the old `I_target_max >
-    # I_core_max` check passed even when the spacer held a vanishing
-    # fraction of the total field) and not merely if it clears a low floor
-    # (a low floor let the optimizer chase Lp/gamma with a field that barely
-    # touches the spacer at all -- not a physically meaningful slot mode).
-    # min_confinement_margin=1.2 requires the target to hold at least 20%
+    # A mode only counts as "valid" if the waveguide (core+gap combined)
+    # field is genuinely stronger than the rest of the structure (metal +
+    # everywhere else), not merely if its peak pixel edges out the core's
+    # peak (the old `I_target_max > I_core_max` check passed even when the
+    # spacer held a vanishing fraction of the total field) and not merely if
+    # it clears a low floor (a low floor let the optimizer chase Lp/gamma
+    # with a field that barely touches the waveguide at all).
+    # min_confinement_margin=1.2 requires the waveguide to hold at least 20%
     # more energy than everywhere else combined (conf > ~54.5% of total).
     min_confinement_margin = config.SIM_CFG.get('min_confinement_margin', 1.2)
 
@@ -110,7 +124,7 @@ def calculate_power_confinement(Y_solver, *geom_params):
             P_tot = np.sum(E_sq) * Dx * Dy
             if P_tot == 0 or np.isnan(P_tot): continue
 
-            conf = np.sum(E_sq[mask_target]) * Dx * Dy / P_tot
+            conf = np.sum(E_sq[mask_waveguide]) * Dx * Dy / P_tot
 
             if True: # Rectangular Logic
                 conf_rest = 1.0 - conf
