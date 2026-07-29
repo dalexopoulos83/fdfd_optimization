@@ -174,6 +174,29 @@ things constrain where it's actually used:
   `simulation.Lx`/`Ly` from `fdfd_benchmark_config.json` (falling back to $2.0$ if unset). The
   shipped config uses $1.5\times1.5\ \mu m$, so this is also a behavior change, not just a wiring
   fix.
+* **`eigs` was non-deterministic.** `yee_grid.solve` called `scipy.sparse.linalg.eigs` with no
+  `v0` (so ARPACK draws a random Arnoldi start vector) and the library-default `ncv` (Krylov
+  subspace size, only `max(2*nmodes+1, 20)`) — confirmed empirically: six repeated solves of the
+  *identical* matrix returned three different eigenvalue pairs. Now passes a fixed-seed `v0` and
+  `ncv=max(4*nmodes+1, 40)`; the same six repeated solves now return identical results. See
+  `PHYSICS_METRICS.md` §4.
+* **`calculate_gamma_vectorial`'s denominator guard was a magnitude threshold, not a validity
+  check.** `if denominator < 1e-60: return 0.0` silently zeroed `gamma` for nearly every design,
+  because `eigs`'s raw fields carry an arbitrary (non-physical) normalization that routinely put
+  the denominator in the $10^{-70}$–$10^{-90}$ range regardless of design quality — the full
+  $\gamma$ ratio is scale-invariant, so this threshold was never actually testing anything
+  physical. Replaced with a check for an exact-zero or non-finite denominator only. See
+  `PHYSICS_METRICS.md` §9.
+* **Confinement validity was a near-meaningless peak-pixel comparison, then a spacer-only energy
+  gate; now it spans the whole waveguide.** See `PHYSICS_METRICS.md` §5 for the full progression
+  and the empirical evidence for each step (weak peak check → spacer-only integrated-energy
+  margin → combined core+spacer margin) — the short version: gating on the spacer alone taught
+  the optimizer to drain the Si core to satisfy the gate, which collapses the mode onto the lossy
+  pure-SPP branch instead of a genuine hybrid mode.
+* **Spacer material changed from SiO$_2$ to DDMEBT** (`simulation.get_solver_instance`,
+  `calculate_gamma_vectorial`) — a nonlinear organic polymer, so the spacer is now a real
+  contributor to $\gamma$ instead of a purely field-enhancement region with $n_2=0$. See
+  `PHYSICS_METRICS.md` §1, §9.
 
 ## 7. PML Implementation
 
@@ -182,38 +205,53 @@ things constrain where it's actually used:
 touching this code:
 
 * **Implementation approach.** Rather than modifying the discrete curl operators (`Ux/Uy/Vx/Vy`)
-  directly, PML is folded into the existing material-tensor machinery: both the permittivity
-  tensor `F` (already built per-point by `calc_tensor` for subpixel smoothing, §CODE below) and
-  the permeability terms `iGxx`/`iGyy` (previously hardcoded to the $\mu_r=1$ identity in
-  `calc_sG`) get scaled by a complex coordinate-stretch factor. This reuses the solver's existing
-  anisotropic-tensor infrastructure instead of adding a second, parallel mechanism.
-* **The bug that took the longest to find:** `F` stores $\varepsilon^{-1}$ (an *inverted*
-  quantity — confirmed by how `calc_tensor` builds it purely from `1/eavg`/`eiavg` terms), while
-  `iGxx`/`iGyy` store $\mu_r$ *directly* (non-inverted — confirmed from the wave-equation term
-  $\omega^2\mu H$ that `calc_sQB` uses it in). Under the same coordinate stretch, an inverted and
-  a non-inverted tensor pick up **reciprocal** scale factors, not the same one. The first
-  implementation applied the identical scale factor to both, which breaks impedance matching at
-  the PML interface — symptom: a dense, ill-conditioned cluster of spurious eigenvalues near any
-  shift-invert target, occasionally including unphysical negative-loss (apparent gain) results.
-  `calc_sG` now explicitly takes the reciprocal (`1.0 / self.pml_gxx`, `1.0 / self.pml_gyy`) —
-  if this code is ever refactored, preserve that reciprocal relationship.
-* **Validation method used:** compare a small, PML-terminated domain against a much larger
-  domain with no PML at the *same grid spacing* (so the comparison isn't confounded by
-  resolution) — a sweep of `R0` at fixed `dPML` should vary the result smoothly and land close to
-  the large-domain reference at nearly every point. This caught both the reciprocal bug (results
-  were uniformly bad, not just occasionally) and the residual mode-selection issue below
-  (isolated bad points in an otherwise smooth, accurate sweep). If you change this code, rerun a
-  similar sweep before trusting it — a single "does it run" check is not sufficient here; PML
-  bugs frequently produce plausible-looking-but-wrong numbers rather than crashes.
-* **Known limitation, left unaddressed by design:** at isolated `R0`/`dPML`/domain-size
-  combinations, `eigs`' shift-invert search returns a different, spurious nearby eigenvalue
-  instead of the true guided mode (PML legitimately introduces more eigenvalues near the real
-  axis close to any target). A candidate fix (over-request eigenvalues and filter by
-  $\mathrm{Im}(n_{eff})\ge0$, since every material this project models is passive) was
-  implemented and then deliberately reverted at the project owner's request — `yee_grid.solve`
-  still requests exactly `nmodes` eigenvalues and trusts `eigs`' ordering, same as before PML
-  existed. If a PML-enabled result looks physically implausible (e.g. negative loss), that is the
-  known failure mode to check for.
+  directly, PML is folded into the existing material-tensor machinery: the permittivity tensor
+  `F` (already built per-point by `calc_tensor` for subpixel smoothing, §3) and the permeability
+  terms `iGxx`/`iGyy` (previously hardcoded to the $\mu_r=1$ identity in `calc_sG`) get scaled by
+  a complex coordinate-stretch factor. This reuses the solver's existing anisotropic-tensor
+  infrastructure instead of adding a second, parallel mechanism.
+* **The bug that took the longest to find, and its false-start fix.** The naive continuum
+  tensor-PML rule says every diagonal component of both `F` and `iG` should pick up a
+  reciprocal-of-the-direct-tensor stretch factor. The *first* attempt at this fix applied exactly
+  that: `fxx`/`fyy`/`fzz` all divided by their respective `pml_gxx`/`pml_gyy`/`pml_gzz` factors
+  (matching `iGxx`/`iGyy`'s existing `1.0/pml_g..` treatment) — reasoning that since `F=eps^-1`
+  and `iG=mu^-1` are both already-inverted tensors, and PML's reflectionless property comes from
+  stretching eps/mu identically, both should get the identical reciprocal treatment. This was
+  **still wrong**, empirically: tested against a bare Si strip waveguide (a textbook case with a
+  known, well-confined fundamental mode), it still returned ~0 real confinement across every
+  `R0`/`dPML` combination tried, including very thick/gentle PML settings that should have been
+  easy. Isolating which tensor component was responsible (`F` vs `iG`, `fxx`/`fyy` vs `fzz`, by
+  selectively disabling PML on one at a time) found: **only `fzz` (and `iGxx`/`iGyy`, unchanged)
+  should be stretched — `fxx`/`fyy` should be left exactly as `calc_tensor` built them, not
+  stretched by any sign/reciprocal variant.** With that, the bare-Si-waveguide test matches the
+  PML-free reference to 5 decimal places in $n_{eff}$, at both weak (`R0=0.5`) and the shipped
+  aggressive default (`R0=1e-17`, `dPML=5`) settings, and shows genuine, `R0`-scaling absorption
+  once a mode's tail is pushed into the PML region (verified by shrinking the domain so the
+  evanescent tail overlaps it).
+* **Why `fzz` and not `fxx`/`fyy`:** in `calc_sQB`, `fzz` is *sandwiched* between derivative
+  operators (`Uy*Fzz*Vy`, `Ux*Fzz*Vx`), forming a proper div-grad operator, so it transforms as a
+  true tensor component under the stretch. `fxx`/`fyy` instead multiply an already-differentiated
+  quantity directly (`Fyy*Vx*Ux`, not `Vx*Fyy*Ux`) — a structurally different discretization that
+  doesn't carry the same continuum tensor-transform meaning, so stretching them on top
+  double-counts/misapplies the PML and corrupts the eigensolver into returning a dense cluster of
+  spurious near-degenerate modes (confirmed with up to 30 requested eigenvalues near the target,
+  none within 0.03 of the true, well-isolated guided-mode eigenvalue) instead of the true mode.
+* **Validation method used:** compare a PML-terminated domain against a plain, PML-free reference
+  at the *same grid spacing* — for the bare-Si-waveguide sanity case, and separately by re-running
+  the full random-design confinement sweep (§ referenced from `PHYSICS_METRICS.md` §5) before and
+  after: mean spacer confinement across 25 identical random designs went from ~0.0009% (max
+  0.005%) to ~34.2% (max 57.3%). If this code is touched again, re-run both checks — a single
+  "does it run" check is not sufficient; PML bugs here produced plausible-looking-but-wrong
+  numbers (a valid-looking, fully real $n_{eff}$ on a mode with ~0 actual confinement), not
+  crashes.
+* **Previously-documented "known limitation" (spurious nearby eigenvalue at isolated
+  parameter combinations, occasionally including negative-loss results) was written against the
+  *first, incorrect* reciprocal-based fix above, not the corrected one.** Testing of the
+  corrected fix (bare-Si-waveguide reference match, `R0`/`dPML` sweeps, the 25-design confinement
+  sweep) has not reproduced that failure mode, but this hasn't been exhaustively swept across the
+  full parameter space either — if a PML-enabled result still looks physically implausible (e.g.
+  negative loss, or confinement far outside the range other nearby designs show), that remains
+  the first thing to suspect.
 
 ## 8. Known Implementation Quirks
 
@@ -239,6 +277,16 @@ Worth knowing before changing anything nearby:
 
 Each run of `fdfd_benchmark_benchmark.py` creates `Fiber_Opt_<timestamp>/` containing, per
 algorithm/round, a subdirectory with `config.json` (a full snapshot of the config used, for
-reproducibility) and `history.json` (truncated convergence/FOM history); and, at the top level,
-`Benchmark_Detailed_Metrics.csv`, the convergence/ranking/dispersion plots, and
-`Optimization_Summary.txt`/field plots for the overall winning design.
+reproducibility) and `history.json` (truncated convergence/FOM history); and, at the top level:
+
+* `Benchmark_Detailed_Metrics.csv`, the convergence/FOM/gamma/Lp/ranking plots, and
+  `Optimization_Summary.txt`/field plots for the single overall winning design.
+* **`Best_Designs_Matrix.csv` + a rendered table image** — one row per algorithm's own best
+  design (not just the single overall winner), geometry + key metrics.
+* **Combined multi-panel comparison plots** (`plot_combined_normalized_fields`,
+  `plot_combined_profiles` in `fdfd_benchmark_plotting.py`) — the normalized $|E|$ field map and
+  the $y$-profile cut for every algorithm's own best design, one figure each, wrapped into a grid
+  of up to 3 panels per row (not a single wide row) so it stays readable with 10+ algorithms.
+* The GVD/dispersion-curve plot (`plot_dispersion_curve`, a 21-point wavelength sweep — 21 extra
+  FDFD solves per run) has been **removed**; `calculate_gvd`'s scalar value is still computed and
+  reported in `Optimization_Summary.txt`. See `PHYSICS_METRICS.md` §11.

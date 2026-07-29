@@ -19,7 +19,7 @@ Cross-section (bottom to top), built in `simulation.get_solver_instance`:
 | Cladding (background) | Air | $n_{air} = 1.0$ | fixed |
 | Substrate ($y<0$) | SiO$_2$ | $n_{SiO_2} = 1.444$ | fixed |
 | Core ($0 \le y < h_{si}$, $\lvert x\rvert \le w_{wg}/2$) | Silicon | $n_{Si} = 3.47$ | fixed index, `h_si`/`w_wg` optimized |
-| Spacer ($h_{si} \le y < h_{si}+h_{spacer}$) | SiO$_2$ | $n_{SiO_2} = 1.444$ | `h_spacer` optimized |
+| Spacer ($h_{si} \le y < h_{si}+h_{spacer}$) | DDMEBT | $n_{DDMEBT} = 1.8$ | `h_spacer` optimized |
 | Cap ($h_{si}+h_{spacer} \le y < h_{si}+h_{spacer}+h_{metal}$) | Metal | $n_3 = n_{3,real} + i\, n_{3,imag}$ | material choice + `h_metal` optimized |
 
 The metal is selectable via the `material_selector` parameter (floored and clipped into
@@ -27,6 +27,13 @@ The metal is selectable via the `material_selector` parameter (floored and clipp
 refractive index at the operating wavelength. All refractive indices in the model are treated
 as **non-dispersive** (constant vs. wavelength) — the solver does not model material dispersion;
 only geometric/waveguide dispersion is captured (see §11, GVD).
+
+The spacer material was changed from SiO$_2$ to **DDMEBT**, an organic electro-optic polymer
+with a much larger Kerr coefficient ($n_{2,DDMEBT}=1.7\times10^{-17}\ m^2/W$, isotropic
+$\rho_{DDMEBT}=1$ — vs. SiO$_2$'s negligible nonlinearity), so that the low-index gap is not just
+where the field is enhanced but also where the dominant nonlinear interaction happens (see §9).
+The substrate below $y<0$ is unchanged, still SiO$_2$. Both are set in
+`simulation.n_ddmebt`/`n2_ddmebt`/`rho_ddmebt` in `fdfd_benchmark_config.json`.
 
 Materials are painted in list order and later shapes overwrite earlier ones at overlapping
 points (`calc_dist_e` in `fdfd_2D_solver.py`) — i.e. a simple painter's-algorithm z-order, not a
@@ -105,56 +112,90 @@ the material interface.
 ## 4. Boundary Conditions / PML
 
 `yee_grid` terminates the simulation domain with a **perfectly matched layer (PML)**, implemented
-as an anisotropic complex coordinate stretch applied to both the permittivity tensor $F$ (§3) and
-the (otherwise $\mu_r=1$) permeability tensor used in the $\omega^2\mu H$ term of the wave
-equation (`calc_pml_tensor`, `_pml_stretch`, `calc_sG`). Each axis gets its own complex stretch
-factor
+as an anisotropic complex coordinate stretch (`calc_pml_tensor`, `_pml_stretch`, `calc_sG` in
+`fdfd_2D_solver.py`). Each axis gets its own complex stretch factor
 
 $$ S(u) = 1 - j\,\frac{-(m+1)\ln(R_0)}{2\,\delta_{PML}\,k_0}\,u^{m}, \qquad u = \text{normalized depth into the PML} \in [0,1] $$
 
 graded over a layer of physical thickness $\delta_{PML}$ (`dPML` grid cells $\times\,D_x$) at
 every domain edge, with polynomial order $m$ (`order`) and target reflection coefficient $R_0$.
-For a diagonal stretch $\Lambda=\mathrm{diag}(S_x,S_y,1)$, a material tensor's diagonal components
-scale by $S_iS_j/\det\Lambda$ while its **off-diagonal (cross) components are unchanged** — so
-only $f_{xx},f_{yy},f_{zz}$ (and the matching permeability components) need scaling; $f_{xy},f_{yx}$
-are left as computed by the tensor-averaging step. Because $F=\varepsilon^{-1}$ is already an
-*inverted* tensor while the permeability term is not, the two scale factors are **reciprocals of
-each other**, not identical — this is worth knowing if this code is ever touched again, since it's
-an easy sign/inversion mistake to reintroduce.
+
+**Only $f_{zz}$ and the permeability terms $iG_{xx}/iG_{yy}$ are stretched — $f_{xx}/f_{yy}$ are
+left untouched.** This looks wrong at first glance next to the textbook continuum result (a
+diagonal stretch $\Lambda=\mathrm{diag}(S_x,S_y,1)$ naively scales *every* diagonal tensor
+component by $S_iS_j/\det\Lambda$), and an earlier version of this code did exactly that —
+applying the continuum rule to all of $f_{xx},f_{yy},f_{zz}$. It was wrong: verified empirically
+against a known-good, PML-free reference (a plain Si strip waveguide with an analytically
+sensible fundamental mode), stretching $f_{xx}/f_{yy}$ by *any* sign/reciprocal variant corrupted
+the eigensolver into returning a dense cluster of spurious near-degenerate modes with ~0 real
+confinement, instead of the true guided mode — reproducible with as many as 30 requested
+eigenvalues near the target. Leaving $f_{xx}/f_{yy}$ untouched and stretching only $f_{zz}$
+(direct, i.e. multiplied) and $iG_{xx}/iG_{yy}$ (reciprocal, i.e. divided) reproduces the
+PML-free reference to 5 decimal places in $n_{eff}$, and produces genuine, $R_0$-scaling
+absorption once a mode's evanescent tail is pushed into the PML region.
+
+The likely reason: $f_{zz}$ is *sandwiched* between derivative operators in `calc_sQB`
+(`Uy*Fzz*Vy`, `Ux*Fzz*Vx`), forming a proper div-grad operator, so it transforms as a true tensor
+component under the stretch. $f_{xx}/f_{yy}$ instead multiply an already-differentiated quantity
+directly (`Fyy*Vx*Ux`, not `Vx*Fyy*Ux`) — a structurally different discretization that doesn't
+carry the same continuum tensor-transform meaning, so stretching them on top double-counts/
+misapplies the PML. See `CODE_ARCHITECTURE.md` §7 for the full debugging trail (including the
+earlier, incorrect reciprocal-based fix this superseded).
 
 Both `dPML`/`order`/`R0`/`sigma_max` are read from `simulation.dPML`/`order`/`R0`/`sigma_max` in
 `fdfd_benchmark_config.json` (shipped default: `dPML=5` cells, `order=2`, `R0=1e-17` — i.e. PML is
 **on by default**). Setting `dPML=0` disables it exactly (reduces to the plain open-boundary
 truncation this solver used before).
 
-**Validated, with a known limitation.** Checked against a truncation-free reference (a much
-larger domain, no PML, same grid spacing): across a wide sweep of `R0` values and two domain/PML
-sizes, the PML-terminated result matches the reference to within $10^{-6}$–$10^{-11}$ in $n_{eff}$
-at nearly every parameter choice tested. However, at isolated parameter combinations, the
-`scipy.sparse.linalg.eigs` shift-invert search can lock onto a different, spurious eigenvalue near
-the target instead of the true guided mode — PML introduces additional, physically legitimate
-eigenvalues (leaky/radiation-type) close to the real axis near any shift-invert target, and the
-solver does not currently screen for which returned eigenvalue is the physical one (see
-`CODE_ARCHITECTURE.md` §PML Implementation for the full story and what a fix would look like). In
-practice this showed up as an occasional wrong-looking result (e.g. an unphysical negative
-$\mathrm{Im}(n_{eff})$, i.e. apparent gain, for a passive lossy structure) rather than a crash or a
-consistently-wrong answer. If a PML-enabled result looks physically implausible, that is the first
-thing to suspect — re-solving with a different `dPML`/`R0` or checking `nmodes>1` for a
-better-behaved nearby eigenvalue are reasonable diagnostics.
+**Eigensolver determinism.** `yee_grid.solve` now passes a fixed-seed `v0` and a widened `ncv`
+(Krylov subspace size, `max(4*nmodes+1, 40)`) to `scipy.sparse.linalg.eigs`. Previously, with no
+`v0` and the library default `ncv` (only `max(2*nmodes+1, 20)`), repeated solves of the *identical*
+matrix could converge to different eigenpairs from run to run — confirmed directly: six repeated
+solves of one fixed geometry returned three different eigenvalue pairs before this fix, all
+identical after it. This matters beyond reproducibility: it means a design's cost as seen by an
+optimizer mid-search and its cost as recomputed later (e.g. for the final report/field plots) can
+no longer silently diverge for the same geometry.
 
 ## 5. Mode Selection & Validity
 
 `yee_grid.solve` returns `nmodes` eigenpairs near the target index; `calculate_power_confinement`
-(`fdfd_benchmark_simulation.py`) then scores each one and keeps the best:
+(`fdfd_benchmark_simulation.py`) then scores each one and keeps the best.
 
-* **Confinement** $\text{conf} = \dfrac{\iint_{\text{spacer}} |E|^2\, dx\, dy}{\iint_{\text{all}} |E|^2\, dx\, dy}$ — fraction of total mode power inside the spacer (target) region.
-* **Validity** — a mode is `is_valid` only if its peak intensity inside the spacer exceeds its
-  peak intensity inside the Si core. This is the criterion that specifically selects the
-  *hybrid-plasmonic* field distribution (energy concentrated in the low-index gap) rather than a
-  conventional core-guided mode that happens to have some evanescent tail in the spacer.
+* **Confinement** $\text{conf} = \dfrac{\iint_{\text{core}\,\cup\,\text{spacer}} |E|^2\, dx\, dy}{\iint_{\text{all}} |E|^2\, dx\, dy}$
+  — fraction of total mode power inside the **waveguide as a whole**: the photonic Si core and
+  the plasmonic spacer/gap **combined**, not the spacer alone. Gating on the spacer alone
+  (an earlier version of this check) forces the optimizer to drain energy out of the low-loss Si
+  core purely to satisfy the gate, collapsing the mode onto the lossy pure-SPP branch instead of
+  a genuine hybrid mode — confirmed directly: a design selected under a spacer-only gate had
+  62.6%/19.2% gap/core confinement and $L_{prop}=4.8\ \mu m$ (in line with a bare
+  metal-dielectric plasmonic mode, not a hybrid one); the same search under the combined
+  core+spacer gate found 37.5%/43.0% gap/core confinement and $L_{prop}=782\ \mu m$ instead —
+  over 100$\times$ longer, with comparable $\gamma$. How the energy splits between core and gap
+  is left for the cost function's own $L_{prop}$/$\gamma$ tradeoff (§9, §10) to discover, rather
+  than being dictated by the validity gate.
+* **Validity** — a mode is `is_valid` only if `conf` exceeds `min_confinement_margin` times the
+  confined fraction elsewhere (metal + everywhere else): $\text{conf} > \text{margin} \cdot (1-\text{conf})$.
+  The shipped default `min_confinement_margin=1.2` requires the waveguide to hold at least 20%
+  more energy than everywhere else combined, i.e. $\text{conf} > 1.2/2.2 \approx 54.5\%$
+  (solve the inequality for `conf` at equality to get this threshold for any margin value:
+  $\text{margin}/(1+\text{margin})$). This replaced an earlier, much weaker check (`is_valid` iff
+  peak intensity in the target region exceeds peak intensity in the core) that passed even when
+  the target held a vanishing fraction — confirmed empirically to pass designs with <0.01% of
+  total energy in the target region.
+* **Smooth cost penalty vs. hard validity boolean.** `is_valid` above stays a hard boolean for
+  reporting/plots. The optimizer's *cost*, however, uses `calc_confinement_penalty(conf)` — a
+  sigmoid centered on the exact same threshold (`2000 * expit(-steepness * slack)`, where
+  `slack = conf - margin*(1-conf)` and `steepness` is `confinement_penalty_steepness`, default
+  `20.0`) — instead of a hard `+2000` step at the boundary. A hard step makes the finite-difference
+  gradient that gradient-based local search (`L-BFGS-B`, used inside SciPy's `basinhopping`)
+  relies on meaningless right at the boundary; confirmed in practice, Basin-Hopping went from
+  100% of its evaluations stuck at the flat invalid-penalty plateau (never once finding a valid
+  design) to actually climbing toward valid designs once the penalty was smoothed.
 * **Selection score** $= \text{conf} + 10$ if valid else $\text{conf}$ — valid modes are always
   preferred over invalid ones regardless of raw confinement value; ties within a validity class
-  are broken by confinement.
+  are broken by confinement. (This scoring, used only to pick the best of the `nmodes` returned
+  eigenpairs, still uses the hard `is_valid` boolean — only the cost function uses the smooth
+  penalty.)
 
 ## 6. Effective Index ($n_{eff}$)
 
@@ -194,11 +235,26 @@ nonlinear-coefficient formulation):
 
 $$ \gamma = \frac{k_0 \epsilon_0}{\mu_0} \frac{\iint n^2(x,y) n_2(x,y) \left[ \rho\cdot\frac{2|E|^4 + |E\cdot E|^2}{3} + (1-\rho)\sum_j |E_j|^4 \right] dx\, dy}{ \left| \iint (E \times H^*) \cdot \hat{z} \, dx\, dy \right|^2 } $$
 
-*   **$n_2$**: nonlinear refractive index of the material (`n2_si`, default Silicon $\approx 4.5\times10^{-18}\ m^2/W$; only the Si core contributes — spacer/metal/cladding have $n_2=0$).
-*   **$\rho$** (`rho_si`, default $1.27$): interpolates between an isotropic mixing of the field
-    components ($\rho=1$) and the sum of individual quartic field-component terms ($\rho=0$),
-    accounting for the crystal symmetry of the $\chi^{(3)}$ tensor of the nonlinear material.
+*   **$n_2$**: nonlinear refractive index, per region — Si core: `n2_si`, $\approx 4.5\times10^{-18}\ m^2/W$;
+    spacer: `n2_ddmebt`, $\approx 1.7\times10^{-17}\ m^2/W$ (DDMEBT, §1 — about 4$\times$ Si's, and
+    unlike the SiO$_2$ it replaced, DDMEBT is a deliberately nonlinear material, so the spacer is
+    now a real contributor, not just a field-enhancement region); metal/cladding/substrate: $n_2=0$.
+*   **$\rho$**: interpolates between an isotropic mixing of the field components ($\rho=1$) and the
+    sum of individual quartic field-component terms ($\rho=0$), accounting for the crystal
+    symmetry of the $\chi^{(3)}$ tensor of the nonlinear material. Si core uses `rho_si` (default
+    $1.27$, Si's cubic-crystal anisotropy); spacer uses `rho_ddmebt` (default $1.0$ — DDMEBT is an
+    amorphous organic, not a crystal, so its nonlinearity is isotropic).
 *   **Optimization Goal:** Maximize this value for nonlinear applications (frequency combs, supercontinuum generation).
+*   **Denominator normalization bug (fixed).** The denominator above is computed directly from
+    the raw fields returned by `eigs`, which carry an *arbitrary* linear-algebra normalization
+    (not physical V/m or A/m units) — so its magnitude can legitimately land anywhere from
+    $10^{-70}$ to $10^{-90}$ depending on how `eigs` happened to scale that particular eigenvector,
+    with no bearing on the design's actual quality (the full ratio is scale-invariant: numerator
+    $\sim E^4$, denominator $\sim(E\cdot H)^2$, both scale identically — confirmed by rescaling all
+    fields by $10^6$ and getting an identical $\gamma$). An earlier version of this code had
+    `if denominator < 1e-60: return 0.0`, which silently zeroed `gamma` for nearly every design
+    regardless of merit. The guard now only checks for an exact-zero or non-finite denominator
+    (a genuinely degenerate, non-propagating mode), not a magnitude threshold.
 
 ## 10. Figure of Merit (FOM)
 
@@ -219,8 +275,8 @@ Dispersion describes how the refractive index changes with wavelength, causing o
 broaden or compress over time. Since the material refractive indices in this model are
 non-dispersive (§1), the GVD reported here is purely **waveguide (geometric) dispersion**.
 
-**Calculation** (`calculate_gvd` / `plot_dispersion_curve`): the mode is re-solved at three (or,
-for the dispersion-curve plot, 21) nearby wavelengths and $n_{eff}(\lambda)$ is finite-differenced:
+**Calculation** (`calculate_gvd`): the mode is re-solved at three nearby wavelengths and
+$n_{eff}(\lambda)$ is finite-differenced:
 
 $$ D = -\frac{\lambda}{c} \frac{d^2 n_{eff}}{d \lambda^2} $$
 
@@ -228,6 +284,11 @@ $$ D = -\frac{\lambda}{c} \frac{d^2 n_{eff}}{d \lambda^2} $$
 *   **Significance:**
     *   **Anomalous Dispersion ($D > 0$):** Required for soliton formation and many nonlinear processes.
     *   **Normal Dispersion ($D < 0$):** Pulse broadening.
+*   **Reporting only, no plot.** The scalar value is still computed for the final report (§ Output
+    Artifacts in `CODE_ARCHITECTURE.md`). The `plot_dispersion_curve` figure that used to accompany
+    it (a 21-point wavelength sweep, i.e. 21 extra FDFD solves per run) has been removed — it was
+    a significant, rarely-inspected chunk of every run's wall-clock time for a plot that wasn't
+    part of the optimization loop.
 
 ## 12. Fabrication Yield Estimate
 

@@ -10,15 +10,17 @@ Every optimizer minimizes a single scalar `cost` returned by `objectives.objecti
 which dispatches on `optimization.objective_mode` in `fdfd_benchmark_config.json`:
 
 ### `"core"` (standard) — `objective_standard_logic`
-Balances low loss against high confinement in the target (spacer) region:
+Balances low loss against high confinement in the waveguide (Si core + spacer combined, §Mode
+Selection in `PHYSICS_METRICS.md`):
 
-$$ \text{Cost} = W_L \cdot \text{Im}(n_{eff}) \cdot 10^4 \;-\; W_P \cdot \text{conf} $$
+$$ \text{Cost} = W_L \cdot \text{Im}(n_{eff}) \cdot 10^4 \;-\; W_P \cdot \text{conf} + \text{penalty}(\text{conf}) $$
 
 * `weights.W_L`, `weights.W_P` — set in `optimization.weights`.
 * `weights.W_S` and `weights.W_Ratio` also exist in the shipped config but are **not read by
   any code path** — they are currently dead config keys, left over from an earlier cost formula.
-* A hard **+2000** penalty is added if the selected mode fails the validity check (§Mode
-  Selection in `PHYSICS_METRICS.md`).
+* `penalty(conf)` is a **smooth sigmoid**, not a hard step — see `PHYSICS_METRICS.md` §5 for the
+  full formula (`calc_confinement_penalty`) and why the hard `+2000` step it replaced broke
+  gradient-based local search (Basin-Hopping, §8 below).
 * Bound violations (`x_norm` outside $[0,1]$) and solver exceptions both short-circuit to a cost
   of `1e6` — this is also the value used to flag a run as "failed" downstream (e.g. in the
   ranking plot, `Avg Cost < 1e5` filters these out).
@@ -27,12 +29,13 @@ $$ \text{Cost} = W_L \cdot \text{Im}(n_{eff}) \cdot 10^4 \;-\; W_P \cdot \text{c
 Balances propagation length against nonlinear coefficient, on a log scale so both quantities
 (which differ by orders of magnitude) contribute comparably:
 
-$$ \text{Cost} = -\Big(w_p \log_{10}(L_{prop} + \epsilon) + w_g \log_{10}(\gamma + \epsilon)\Big), \qquad \epsilon = 10^{-2} $$
+$$ \text{Cost} = -\Big(w_p \log_{10}(L_{prop} + \epsilon) + w_g \log_{10}(\gamma + \epsilon)\Big) + \text{penalty}(\text{conf}), \qquad \epsilon = 10^{-2} $$
 
 * `weights_nonlinear.W_Prop` ($w_p$), `weights_nonlinear.W_Gamma` ($w_g$) — default `0.5`/`0.5`.
 * When $w_p = w_g$, minimizing this cost is equivalent to maximizing $\log_{10}(\text{FOM})$
   where $\text{FOM} = \gamma \cdot L_{prop}$ — see `PHYSICS_METRICS.md` §10.
-* Same +2000 invalid-mode penalty and `1e6` failure value as the standard mode.
+* Same smooth confinement penalty and `1e6` failure value as the standard mode. This is the
+  **shipped default** `objective_mode`.
 
 Both cost functions also compute and record `FOM = \gamma \cdot L_{prop}` for tracking/plotting
 regardless of which objective mode is active — it's always available in the FOM convergence plot
@@ -82,6 +85,17 @@ physical units linearly per-parameter.
 `get_optimizer_mapping`'s numbered list. A previous "Hybrid" algorithm has been removed from the
 codebase entirely — commit `8c37caa`.)
 
+**Optional dependencies must be imported lazily, inside each algorithm's own wrapper function —
+not at module scope, and not inside `get_optimizer_mapping` either.** Two bugs from this:
+`import pygad` used to sit at the top of `fdfd_benchmark_optimizers.py`, so simply importing the
+module (needed to run *any* algorithm, not just GA) failed if `pygad` wasn't installed. Separately,
+`get_optimizer_mapping` had a stray, unused `from scipy.optimize import direct` at its top —
+`direct` was never referenced there (only the `run_direct` wrapper, which already does its own
+lazy import, was), so this was pure dead weight that broke *every* algorithm, not just DIRECT,
+on any SciPy older than 1.9 (`direct` was added in SciPy 1.9, which itself requires Python ≥3.8).
+Both imports now live only inside their respective `run_*` functions, matching the existing
+pattern already used for `skopt`, `pyswarms`, and `cma`.
+
 ### 1 / 10 / 11 — Bayesian Optimization (GP / RF / ET)
 * **Method:** Surrogate-based optimization — fits a probabilistic model of the objective and
   picks the next point by maximizing an Expected-Improvement (`acq_func="EI"`) acquisition
@@ -125,7 +139,13 @@ codebase entirely — commit `8c37caa`.)
 * **Method:** Particles move through the search space, pulled toward their own best-known
   position and the swarm's best-known position.
 * **Config:** `pso_options` (`c1` cognitive weight, `c2` social weight, `w` inertia, `n_particles`
-  — default `1.5 / 1.5 / 0.7 / 20`); `iters = n_evals // n_particles`.
+  — default `1.5 / 1.5 / 0.7 / 20`); `iters = max(1, n_evals // n_particles)`.
+* **Bug fixed:** `iters` was previously `n_evals // n_particles` with no floor — with
+  `n_evals < n_particles` (e.g. `n_evals=10`, the default `n_particles=20`), this evaluated to
+  `0`, so PySwarms ran zero iterations and crashed (`AttributeError: 'float' object has no
+  attribute 'copy'`) trying to report a `best_cost` that was never actually assigned an array
+  value. Now floored at `1`, matching every other budget-scaled wrapper in this file
+  (`run_diff_evol`, `run_basinhopping`).
 * **Runs single-threaded in the benchmark** — see §4, "Why PSO/DE Aren't Parallelized Here".
 
 ### 7 — Dual Annealing
@@ -140,6 +160,14 @@ codebase entirely — commit `8c37caa`.)
   passed in** (`config.NORM_BOUNDS`) — without this, the local search can wander outside
   $[0,1]$, hit the flat `1e6` penalty region, see a zero gradient, and terminate immediately,
   wasting the hop.
+* **This is the algorithm most exposed to the hard-vs-smooth confinement penalty (§1,
+  `PHYSICS_METRICS.md` §5).** `L-BFGS-B` estimates gradients by finite differences; a hard
+  `+2000` step right at the validity boundary makes that estimate meaningless, and in practice
+  trapped every single evaluation of an entire run at the invalid-penalty plateau (confirmed:
+  100/100 recorded evaluations in the ~1997–1998 range, never once finding a valid design). With
+  the smooth sigmoid penalty, the same test setup found designs with cost as low as ~86 (down
+  from ~1998) and 42/1015 evaluations in the meaningfully-valid range (vs. 0 before) — Basin
+  Hopping can now actually climb toward validity instead of being stuck on a wall.
 
 ### 9 — DIRECT (DIvided RECTangles)
 * **Method:** Deterministic, derivative-free global optimizer that recursively partitions the

@@ -90,21 +90,22 @@ Create this file before running the code:
     *   `N`: Grid resolution (NxN). Higher is more accurate but slower.
     *   `Lx`, `Ly`: Simulation domain size in micrometers.
     *   `nmodes`: Number of modes to solve for.
+    *   `dPML`, `order`, `R0`, `sigma_max`: PML boundary settings — see `PHYSICS_METRICS.md` §4.
+        `dPML=0` disables the PML entirely.
+    *   `n_ddmebt`, `n2_ddmebt`, `rho_ddmebt`: linear index / Kerr coefficient / vectorial-mixing
+        parameter for the spacer material (DDMEBT) — see `PHYSICS_METRICS.md` §1, §9.
+    *   `min_confinement_margin`: how much more energy the waveguide (Si core + spacer combined)
+        must hold than everywhere else for a mode to count as valid — see `PHYSICS_METRICS.md` §5.
+    *   `confinement_penalty_steepness`: steepness of the smooth cost penalty centered on that
+        same threshold — see `PHYSICS_METRICS.md` §5.
 *   **`optimization`**:
-    *   `algorithms`: List of algorithm IDs to run.
-        *   `"1"`: Bayesian Optimization
-        *   `"2"`: SHGO
-        *   `"3"`: Differential Evolution
-        *   `"4"`: CMA-ES
-        *   `"5"`: Genetic Algorithm (PyGAD)
-        *   `"6"`: PSO
-        *   `"7"`: Dual Annealing
-        *   `"8"`: Basin Hopping
-        *   `"9"`: DIRECT
-        *   `"10"`: Hybrid DE
+    *   `algorithms`: List of algorithm IDs to run — see `ALGORITHM_PARAMETERS.md` §3 for the
+        full table (11 algorithms: Bayesian-GP/RF/ET, SHGO, Diff-Evol, CMA-ES, GA, PSO,
+        Dual-Anneal, Basin-Hop, DIRECT).
     *   `n_evals`: Maximum number of function evaluations (simulations) allowed per run.
+    *   `n_rounds`: Number of independent repeats per algorithm (different random seed each round).
     *   `bounds_rectangular`: Physical bounds for the geometry parameters (micrometers).
-    *   `objective_mode`: `"core"` (standard confinement/loss) or `"nonlinear"` (maximize gamma * propagation length).
+    *   `objective_mode`: `"core"` (standard confinement/loss) or `"nonlinear"` (maximize gamma * propagation length, the shipped default) — see `ALGORITHM_PARAMETERS.md` §1.
 
 ## Usage
 
