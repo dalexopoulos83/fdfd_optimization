@@ -72,7 +72,7 @@ def plot_benchmark_metrics(output_dir):
     base_summary_name = csv_path.replace('.csv', '_Summary_Plots')
     plt.savefig(base_summary_name + ".pdf", format='pdf')
     plt.savefig(base_summary_name + ".jpg", format='jpg', dpi=300)
-    print(f"✅ Summary plots saved (PDF/JPG).")
+    print("Summary plots saved (PDF/JPG).")
 
     # 7.1 Separate Plot: Average Cost
     fig_cost, ax_cost = plt.subplots(figsize=(10, 7))
@@ -102,28 +102,33 @@ def plot_benchmark_metrics(output_dir):
     print("Reconstructing convergence plots from detailed run logs...")
     convergence_data = {}
     fom_data = {}
+    gamma_data = {}
+    lp_data = {}
 
     for index, row in df.iterrows():
         alg_name = row['Algorithm']
-        run_dir = row['RunDir'] # Use the new 'RunDir' column from the CSV
+        # 'RunDir' in the CSV is an absolute path from wherever the benchmark
+        # was originally run (e.g. a different machine/OS) -- only its
+        # basename (the "round_NN_AlgName" folder) is portable, so re-join
+        # it against output_dir instead of trusting the stored path directly.
+        run_dir = os.path.join(output_dir, os.path.basename(str(row['RunDir']).rstrip('/\\')))
 
         history_file = os.path.join(run_dir, "history.json")
         if os.path.exists(history_file):
             with open(history_file, 'r') as f:
                 history_log = json.load(f)
-            
-            if alg_name not in convergence_data:
-                convergence_data[alg_name] = []
-            convergence_data[alg_name].append(history_log['convergence'])
 
-            if alg_name not in fom_data:
-                fom_data[alg_name] = []
-            fom_data[alg_name].append(history_log['fom'])
+            convergence_data.setdefault(alg_name, []).append(history_log.get('convergence', []))
+            fom_data.setdefault(alg_name, []).append(history_log.get('fom', []))
+            gamma_data.setdefault(alg_name, []).append(history_log.get('gamma', []))
+            lp_data.setdefault(alg_name, []).append(history_log.get('lp', []))
         else:
             print(f"Warning: History file not found for {alg_name} in {run_dir}")
 
     analysis.plot_convergence(convergence_data, output_dir, filename="Convergence_Plot_Reconstructed.pdf")
     analysis.plot_fom_convergence(fom_data, output_dir, filename="FOM_Convergence_Plot_Reconstructed.pdf")
+    analysis.plot_gamma_convergence(gamma_data, output_dir, filename="Gamma_Convergence_Plot_Reconstructed.pdf")
+    analysis.plot_lp_convergence(lp_data, output_dir, filename="Lp_Convergence_Plot_Reconstructed.pdf")
     plt.show()
 
 if __name__ == "__main__":

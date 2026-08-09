@@ -6,11 +6,11 @@ import fdfd_benchmark_config as config
 import fdfd_benchmark_simulation as simulation
 
 # --- State variables for optimization history ---
-history_dict = {}
 convergence_history = []
 fom_history = []
 gamma_history = []
 lp_history = []
+x_history = []
 
 
 def _limit_blas_threads():
@@ -146,11 +146,11 @@ def objective_standard_logic(x_norm):
     An invalid solution will have a large POSITIVE cost.
     """
     cost, fom_val, gamma_val, lp_val = _standard_core(x_norm)
-    history_dict[cost] = x_norm
     convergence_history.append(cost)
     fom_history.append(fom_val)
     gamma_history.append(gamma_val)
     lp_history.append(lp_val)
+    x_history.append([float(v) for v in x_norm])
     return cost
 
 def objective_nonlinear_logic(x_norm):
@@ -165,11 +165,11 @@ def objective_nonlinear_logic(x_norm):
     If w_p == w_g, minimizing Cost is equivalent to maximizing log10(FOM).
     """
     cost, fom_val, gamma_val, lp_val = _nonlinear_core(x_norm)
-    history_dict[cost] = x_norm
     convergence_history.append(cost)
     fom_history.append(fom_val)
     gamma_history.append(gamma_val)
     lp_history.append(lp_val)
+    x_history.append([float(v) for v in x_norm])
     return cost
 
 def objective_core_logic(x_norm):
@@ -190,7 +190,7 @@ def evaluate_batch(X, pool=None):
     lets population-based optimizers (PSO, differential evolution) fan
     their per-generation evaluations out across cores.
 
-    History bookkeeping (history_dict/convergence_history/fom_history) is
+    History bookkeeping (convergence_history/fom_history/x_history/...) is
     recorded here in the calling process after workers return, mirroring
     what objective_core_logic does for a single serial call -- worker-side
     appends to those globals wouldn't be visible to the caller.
@@ -211,10 +211,10 @@ def evaluate_batch(X, pool=None):
 
     costs = np.empty(len(results))
     for i, (cost, fom_val, gamma_val, lp_val) in enumerate(results):
-        history_dict[cost] = X[i]
         convergence_history.append(cost)
         fom_history.append(fom_val)
         gamma_history.append(gamma_val)
         lp_history.append(lp_val)
+        x_history.append([float(v) for v in X[i]])
         costs[i] = cost
     return costs

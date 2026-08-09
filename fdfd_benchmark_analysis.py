@@ -141,10 +141,10 @@ def plot_algorithm_ranking(rank_df, out_dir, filename="Algorithm_Ranking.pdf"):
     df = full_df[full_df['Avg Cost'] < 1e5].copy()
     
     if len(df) < len(full_df):
-        print(f"⚠️  Excluding {len(full_df) - len(df)} failed algorithms from ranking plot (Cost > 1e5).")
-    
+        print(f"Excluding {len(full_df) - len(df)} failed algorithms from ranking plot (Cost > 1e5).")
+
     if df.empty:
-        print("⚠️ No successful algorithms to plot for ranking.")
+        print("No successful algorithms to plot for ranking.")
         return
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 6))
@@ -199,13 +199,13 @@ def generate_final_report(path, best_cost, best_phys, neff_real, neff_imag, loss
     """Prints results to console and saves a summary file."""
     report_content = [
         "\n" + "="*65,
-        "🏆 PHOTONIC DESIGN OPTIMIZATION SUMMARY",
+        "PHOTONIC DESIGN OPTIMIZATION SUMMARY",
         "="*65,
         f"Date/Time:       {datetime.now()}",
         f"Output Path:     {os.path.dirname(path)}",
         "-" * 65,
         f"[1] PERFORMANCE METRICS",
-        f"    - Mode Validity:           {'✅ VALID' if is_valid else '❌ INVALID'}",
+        f"    - Mode Validity:           {'VALID' if is_valid else 'INVALID'}",
         f"    - Best Algorithm:          {best_algo}",
         f"    - Best Objective Cost:     {best_cost:.6e}",
         f"    - Mode Index (Re[neff]):   {neff_real:.6f}",

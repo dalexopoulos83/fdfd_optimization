@@ -22,6 +22,9 @@ fdfd_benchmark_benchmark.py   entry point: orchestrates the round/algorithm loop
         |
         +-- fdfd_benchmark_analysis.py     post-hoc sensitivity/tolerance study, plots, report
         +-- fdfd_benchmark_plotting.py     field/structure visualization (plotFields)
+
+fdfd_regenerate_report.py     standalone: rebuild the full report from a saved results folder
+fdfd_plot_results.py          standalone: lighter CSV/history-only summary plots, no solver re-runs
 ```
 
 `fdfd_benchmark_config.py` reads the JSON once at import time into module-level globals
@@ -35,17 +38,27 @@ multiprocessing design, §5).
 `fdfd_benchmark_benchmark.py:main()`:
 
 1. For each round $r$ (`optimization.n_rounds`) and each algorithm ID in `optimization.algorithms`:
-   * Reset `objectives.convergence_history`/`fom_history` (module-level lists).
+   * Reset `objectives.convergence_history`/`fom_history`/`gamma_history`/`lp_history`/`x_history`
+     (module-level lists).
    * Call the optimizer wrapper: `func(n_evals, 42 + r)`.
    * Truncate the recorded history to `n_evals` entries (population-based algorithms can slightly
      overrun the budget — see `ALGORITHM_PARAMETERS.md` §5) and scale elapsed time accordingly.
-   * Record `{Algorithm, Round, Cost, Time, FOM, FDFD Calls, RunDir}` and per-run config/history
-     JSON snapshots into a per-run output directory.
-2. Pick the global best cost across all runs, look its parameter vector up in
-   `objectives.history_dict[best_cost]`.
+   * Record `{Algorithm, Round, Cost, Time, FOM, Gamma, Lp, FDFD Calls, RunDir, BestX}` and
+     per-run `config.json`/`history.json` snapshots into a per-run output directory. `BestX` is
+     the (JSON-encoded) normalized parameter vector of that run's best evaluation, taken from
+     `x_history[best_idx]`; `history.json` also stores the full `x` trace for the run. This is
+     what makes the report regenerable later purely from disk — see §9.
+2. `df.to_csv(...)` writes `Benchmark_Detailed_Metrics.csv`, then `generate_full_report(df, out_dir)`
+   runs: pick the global best cost across all rows, parse its `BestX` column back into a parameter
+   vector (no more in-memory lookup — see the former `history_dict` quirk in §8, now removed).
 3. Re-solve the winning design at full fidelity, compute all physical metrics
    (`PHYSICS_METRICS.md`), run the sensitivity check and fabrication-tolerance study, generate
-   plots, and write `Optimization_Summary.txt`.
+   plots, and write `Optimization_Summary.txt`. `generate_full_report` is called both at the end
+   of a live run and by `fdfd_regenerate_report.py` (§9) to rebuild the same report later from
+   saved results alone. In `main()`, this call is wrapped in a `try/except` that writes any
+   traceback to `Report_Generation_Error.log` in `out_dir` and reprints the regenerate-report
+   command — the CSV and per-round histories are already safely on disk by this point regardless
+   of whether the report step itself succeeds.
 
 Every optimizer wrapper funnels every single FDFD evaluation through
 `objectives.objective_core_logic(x_norm) -> cost`, which is also where evaluation history gets
@@ -97,19 +110,23 @@ The objective functions are split into three layers, specifically to support bot
 optimizers and the parallel batch evaluator without duplicating physics code:
 
 * **`_standard_core(x_norm)` / `_nonlinear_core(x_norm)`** — pure functions: build the solver,
-  solve, compute cost and FOM, return `(cost, fom_val)`. No global state is touched. These are
-  the functions that actually run inside worker processes.
+  solve, compute cost and FOM, return `(cost, fom_val, gamma, prop_dist)`. No global state is
+  touched. These are the functions that actually run inside worker processes.
 * **`objective_standard_logic` / `objective_nonlinear_logic`** — call the matching `_core`
-  function, then append the result to the module-level `history_dict` / `convergence_history` /
-  `fom_history`, and return just `cost` (the signature every optimizer library expects). This is
-  what every *serial* optimizer wrapper calls, directly or via `objective_core_logic`'s dispatch.
+  function, then append the result to the module-level `convergence_history` / `fom_history` /
+  `gamma_history` / `lp_history` / `x_history` lists, and return just `cost` (the signature every
+  optimizer library expects). This is what every *serial* optimizer wrapper calls, directly or via
+  `objective_core_logic`'s dispatch. `x_history` records the normalized parameter vector for every
+  evaluation, index-aligned with the other four lists — this is what lets `fdfd_benchmark_benchmark.py`
+  recover "which parameters produced this run's best cost" as `x_history[best_idx]` instead of the
+  old cost-keyed `history_dict` (removed; see below).
 * **`evaluate_batch(X, pool=None)`** — runs `_evaluate_pure` (which dispatches to whichever
   `_core` function `objective_mode` selects) across a `multiprocessing.Pool`, then — back in the
   *calling* process, after `pool.map` returns — replays the same history-recording side effects
   that the serial path does. This last step matters: a worker process's writes to
-  `history_dict`/`convergence_history` are invisible to the parent process (separate memory), so
+  `convergence_history`/`x_history`/etc. are invisible to the parent process (separate memory), so
   if the recording happened inside the worker instead, the benchmark's convergence plots and
-  "look up the winning parameter vector by its cost" logic would silently see nothing. Currently
+  best-parameter-vector recovery would silently see nothing. Currently
   `evaluate_batch` is used only by the post-hoc sensitivity/tolerance study
   (`fdfd_benchmark_analysis.py`) — see §5 for why it isn't used inside the main per-algorithm
   benchmark loop.
@@ -264,12 +281,12 @@ Worth knowing before changing anything nearby:
   assuming it's a bad search region — the exception message currently isn't surfaced anywhere in
   the objective-function path (`yee_grid.solve` does print a traceback; the objective wrappers do
   not).
-* **`history_dict` is keyed by the cost value itself** (a `float`), not by an evaluation index or
-  parameter hash. If two evaluations ever produce the exact same float cost, the second silently
-  overwrites the first's stored parameter vector. This is how `best_x_norm` gets looked up
-  (`objectives.history_dict[best_cost]` in `fdfd_benchmark_benchmark.py`) — low risk with
-  continuous-valued costs, but worth knowing if you ever see the "winning design" not match the
-  best row in `Benchmark_Detailed_Metrics.csv`.
+* **(Fixed) `history_dict` cost-collision risk.** Older versions looked up the winning parameter
+  vector via a cost-keyed dict (`objectives.history_dict[best_cost]`), which silently
+  mis-attributed the parameter vector if two evaluations ever produced the exact same float cost.
+  This is now `x_history[best_idx]` (index-aligned, no collision possible), persisted per round as
+  `BestX` in `Benchmark_Detailed_Metrics.csv` and as the `x` array in each round's `history.json`.
+  `history_dict` itself has been removed.
 * **`weights.W_S` and `weights.W_Ratio`** exist in the shipped `fdfd_benchmark_config.json` but
   are not read by any code path (only `W_L`/`W_P` are used) — see `ALGORITHM_PARAMETERS.md` §1.
 
@@ -277,10 +294,12 @@ Worth knowing before changing anything nearby:
 
 Each run of `fdfd_benchmark_benchmark.py` creates `Fiber_Opt_<timestamp>/` containing, per
 algorithm/round, a subdirectory with `config.json` (a full snapshot of the config used, for
-reproducibility) and `history.json` (truncated convergence/FOM history); and, at the top level:
+reproducibility) and `history.json` (truncated convergence/FOM/gamma/Lp history, plus the full
+per-evaluation `x` design-vector trace); and, at the top level:
 
-* `Benchmark_Detailed_Metrics.csv`, the convergence/FOM/gamma/Lp/ranking plots, and
-  `Optimization_Summary.txt`/field plots for the single overall winning design.
+* `Benchmark_Detailed_Metrics.csv` (includes a `BestX` JSON-encoded design-vector column per row —
+  see below), the convergence/FOM/gamma/Lp/ranking plots, and `Optimization_Summary.txt`/field
+  plots for the single overall winning design.
 * **`Best_Designs_Matrix.csv` + a rendered table image** — one row per algorithm's own best
   design (not just the single overall winner), geometry + key metrics.
 * **Combined multi-panel comparison plots** (`plot_combined_normalized_fields`,
@@ -290,3 +309,24 @@ reproducibility) and `history.json` (truncated convergence/FOM history); and, at
 * The GVD/dispersion-curve plot (`plot_dispersion_curve`, a 21-point wavelength sweep — 21 extra
   FDFD solves per run) has been **removed**; `calculate_gvd`'s scalar value is still computed and
   reported in `Optimization_Summary.txt`. See `PHYSICS_METRICS.md` §11.
+
+### Regenerating the report later
+
+All of the above (everything `generate_full_report(df, out_dir)` in `fdfd_benchmark_benchmark.py`
+produces) can be rebuilt after the fact from `Benchmark_Detailed_Metrics.csv` + the per-round
+`history.json` files alone — no need to re-run the optimization. Two scripts consume the same
+on-disk results, for different purposes:
+
+* **`fdfd_regenerate_report.py <results_dir>`** — calls `generate_full_report` directly, i.e.
+  produces an *identical* report to what a live run generates: re-solves the winning design (and
+  each algorithm's own best design) from its saved `BestX` vector, re-runs the sensitivity check
+  and fabrication-tolerance study (fresh Monte-Carlo draws — `yield_pct` won't bit-for-bit match
+  the original run, everything deterministic will), and regenerates every plot plus
+  `Optimization_Summary.txt`. This is what to run after a `Report_Generation_Error.log` appears
+  (see §2), or any time you want to refresh the report — e.g. after a plotting code change —
+  without redoing the (expensive) benchmark. Requires `BestX` to be present in the CSV; older
+  results folders that predate this column can't use it.
+* **`fdfd_plot_results.py <results_dir>`** — a lighter, solver-free summary: CSV-derived bar
+  charts (mean cost/time/FOM per algorithm) plus reconstructed convergence/FOM/gamma/Lp plots from
+  `history.json`. No FDFD re-solves, so it works even without a `BestX` column, but it does not
+  reproduce `Optimization_Summary.txt`, field plots, or the best-designs matrix.
