@@ -35,7 +35,7 @@
     "optimization": {
         "algorithms": ["1","2","3","4","5","6","7","8","9","10","11"],
         "n_evals": 100,
-        "n_rounds": 2,
+        "n_rounds": 100,
         "weights": {"W_L": 1.0, "W_P": 80.0, "W_S": 1.0, "W_Ratio": 80.0},
         "objective_mode": "nonlinear",
         "weights_nonlinear": {"W_Prop": 0.5, "W_Gamma": 0.5},
