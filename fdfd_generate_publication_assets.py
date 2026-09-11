@@ -26,8 +26,18 @@ Covers two kinds of publication asset:
    or a fresh pair from full `fdfd_benchmark_benchmark.py` runs.
 
 Usage:
+    python fdfd_generate_publication_assets.py winning-designs
+        # Zero-config: N=150 (Bayesian-GP) then N=180 (GA/PyGAD), 100 rounds
+        # each, matching the paper's protocol. This is what you want most of
+        # the time -- runs both grid densities back to back with no flags.
+        # Add --rounds N to override the round count for both.
+
     python fdfd_generate_publication_assets.py winning-design --N 150 --algorithm 1 --rounds 100
     python fdfd_generate_publication_assets.py winning-design --N 180 --algorithm 5 --rounds 100
+        # Same thing, one grid density / algorithm at a time, if you want
+        # control over which one runs or a different algorithm/round count
+        # for each.
+
     python fdfd_generate_publication_assets.py comparison-figures --run-a Fiber_Opt_20260812_164201 --run-b Fiber_Opt_20260822_074038
     python fdfd_generate_publication_assets.py fom-figures --run Fiber_Opt_20260812_164201 --label RunA --tag N150
     python fdfd_generate_publication_assets.py fom-figures --run Fiber_Opt_20260822_074038 --label RunB --tag N180
@@ -62,6 +72,12 @@ MM = 1 / 25.4  # inch per mm, for Optica line-weight/type-size specs
 # lines ~0.3mm, assistant/grid lines ~0.15mm, no baked-in titles -- see
 # PHYSICS_METRICS.md-adjacent discussion in the paper review thread).
 # ---------------------------------------------------------------------------
+# The two grid densities used in the paper and their already-identified
+# winning algorithm ids (see get_optimizer_mapping()): N=150 -> Bayesian-GP,
+# N=180 -> GA (PyGAD). Hardcoded here so `winning-designs` can run with zero
+# required arguments.
+PAPER_WINNING_DESIGNS = [(150, "1"), (180, "5")]
+
 COLOR_A = "#2a78d6"    # categorical slot 1 (blue)
 COLOR_B = "#eb6834"    # categorical slot 2 (orange)
 INK_PRIMARY = "#0b0b0b"
@@ -197,6 +213,28 @@ def run_winning_design_experiment(N, algorithm_id, n_rounds, n_evals=None, out_d
     print(f"\nDone. See {os.path.join(out_dir, 'Optimization_Summary.txt')} for "
           f"Aeff / fabrication yield / sensitivity for the Table 2/3 update.")
     return out_dir
+
+
+def run_all_paper_winning_designs(n_rounds=100, n_evals=None):
+    """Zero-configuration entry point: runs the winning-design experiment for
+    both grid densities used in the paper (N=150 -> Bayesian-GP, N=180 ->
+    GA (PyGAD)), back to back, at the full 100-round protocol by default --
+    matching the original paper's methodology. Takes hours; run it, don't
+    schedule it lightly."""
+    print(f"Running both paper winning-design experiments "
+          f"({n_rounds} rounds each, this will take a while)...\n")
+    out_dirs = {}
+    for N, algorithm_id in PAPER_WINNING_DESIGNS:
+        print(f"=== N={N} ===")
+        out_dirs[N] = run_winning_design_experiment(N, algorithm_id, n_rounds, n_evals)
+        print()
+
+    print("=" * 65)
+    print("Both winning-design experiments complete.")
+    for N, out_dir in out_dirs.items():
+        print(f"  N={N}: {os.path.join(out_dir, 'Optimization_Summary.txt')}")
+    print("=" * 65)
+    return out_dirs
 
 
 # ---------------------------------------------------------------------------
@@ -504,6 +542,10 @@ def main():
     p_wd.add_argument("--evals", type=int, default=None)
     p_wd.add_argument("--out", default=None)
 
+    p_wda = sub.add_parser("winning-designs", help="Zero-config: run winning-design for both N=150 (Bayesian-GP) and N=180 (GA/PyGAD)")
+    p_wda.add_argument("--rounds", type=int, default=100, help="Rounds per grid density (default 100, matching the paper's protocol)")
+    p_wda.add_argument("--evals", type=int, default=None)
+
     p_cf = sub.add_parser("comparison-figures", help="Algorithm_Cost/Time/Variance_Comparison_v2 from two full result folders")
     p_cf.add_argument("--run-a", required=True)
     p_cf.add_argument("--run-b", required=True)
@@ -532,6 +574,8 @@ def main():
 
     if args.command == "winning-design":
         run_winning_design_experiment(args.N, args.algorithm, args.rounds, args.evals, args.out)
+    elif args.command == "winning-designs":
+        run_all_paper_winning_designs(args.rounds, args.evals)
     elif args.command == "comparison-figures":
         generate_comparison_figures(args.run_a, args.run_b, args.label_a, args.label_b, args.out_dir)
     elif args.command == "fom-figures":
