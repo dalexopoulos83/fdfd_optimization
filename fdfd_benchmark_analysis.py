@@ -36,9 +36,21 @@ def run_sensitivity_check(best_x_norm):
 
 def run_tolerance_study(best_x_norm, n_samples=30):
     """Estimates fabrication yield by adding noise to the best parameters.
-    The noisy samples are evaluated in one parallel batch."""
+    The noisy samples are evaluated in one parallel batch.
+
+    Cost is more-negative-is-better here (see eq. C in the paper), so a
+    "25% degradation tolerance" threshold must be 0.75x the (negative)
+    base_cost -- i.e. allow the cost to shrink toward zero by up to 25% --
+    not 1.25x. The previous `1.25 *` threshold was *more* negative than
+    base_cost, so it required a noisy sample to spontaneously beat the
+    globally-optimized design by 25% to "pass": empirically this produced a
+    0% yield on every design regardless of actual robustness (verified: a
+    test case with noisy costs spanning -2.63 to -1.66 against a -2.34
+    base scored 0% under the old threshold and a sensible 90% under this
+    one).
+    """
     base_cost = objectives.objective_core_logic(best_x_norm)
-    threshold = base_cost * 1.25
+    threshold = base_cost * 0.75
     samples = np.array([np.clip(best_x_norm + np.random.normal(0, 0.02, len(config.PARAM_NAMES)), 0, 1) for _ in range(n_samples)])
     noisy_costs = objectives.evaluate_batch(samples)
     return (sum(1 for c in noisy_costs if c < threshold) / n_samples) * 100
@@ -195,7 +207,7 @@ def render_best_designs_matrix(matrix_df, out_dir, filename="Best_Designs_Matrix
     plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()
 
-def generate_final_report(path, best_cost, best_phys, neff_real, neff_imag, loss_db, sens, yield_val, rank_df, is_valid, best_algo, prop_dist, gvd, gamma, k0, beta):
+def generate_final_report(path, best_cost, best_phys, neff_real, neff_imag, loss_db, sens, yield_val, rank_df, is_valid, best_algo, prop_dist, gvd, gamma, k0, beta, aeff):
     """Prints results to console and saves a summary file."""
     report_content = [
         "\n" + "="*65,
@@ -214,6 +226,7 @@ def generate_final_report(path, best_cost, best_phys, neff_real, neff_imag, loss
         f"    - beta (1/m):              {beta:.4e}",
         f"    - CONFINEMENT LOSS:        {loss_db:.4f} dB/m",
         f"    - PROPAGATION LENGTH:      {prop_dist:.4f} um",
+        f"    - EFFECTIVE MODE AREA:     {aeff:.6f} um^2",
         f"    - NONLINEAR COEFF (gamma): {gamma:.4f} 1/(W.m) (for n2={config.SIM_CFG.get('n2_si', 4.5e-18):.1e} m^2/W)",
         f"    - NONLINEAR COEFF (gamma): {gamma * 1e3:.4e} 1/(W.km)",
         f"    - FIGURE OF MERIT (FOM):   {gamma * prop_dist * 1e-6:.4f} 1/W",
@@ -230,7 +243,16 @@ def generate_final_report(path, best_cost, best_phys, neff_real, neff_imag, loss
         idx = np.clip(idx, 0, len(config.SIM_CFG['materials_list']) - 1)
         mat_name = config.SIM_CFG['materials_list'][idx]['name']
         report_content.append(f"    - {'Selected Material'.ljust(18)}: {mat_name}")
-        
+
+    # Spacer material is fixed (not an optimized variable), but naming it
+    # explicitly here -- rather than leaving it as an anonymous n_ddmebt
+    # number only visible in the source -- is what the winning-geometry
+    # report was missing: it previously gave no self-documenting indication
+    # that the spacer is DDMEBT, not SiO2.
+    spacer_name = config.SIM_CFG.get('spacer_material_name', 'DDMEBT')
+    spacer_n = config.SIM_CFG.get('n_ddmebt', 1.8)
+    report_content.append(f"    - {'Spacer Material'.ljust(18)}: {spacer_name} (n={spacer_n:.3f})")
+
     report_content.extend([
         "-" * 65,
         f"[3] SENSITIVITY ANALYSIS",

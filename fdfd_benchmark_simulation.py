@@ -261,3 +261,21 @@ def calculate_gamma_vectorial(Y_solver, mode_idx, geom_params, wavelength_um):
 
     gamma = k0 * eps0_div_mu0 * numerator / denominator
     return gamma
+
+def calculate_effective_mode_area(Y_solver, mode_idx):
+    """
+    Nonlinear effective mode area, A_eff = (integral |E|^2 dA)^2 / integral |E|^4 dA
+    -- the standard scalar definition (e.g. Agrawal) paired with the vectorial
+    gamma above. Like gamma, this ratio is invariant to the arbitrary
+    normalization `eigs()` gives the eigenvector (numerator ~ |E|^4, denominator
+    ~ |E|^4, both scale identically), so no field re-normalization is needed.
+    Returned in um^2 since Y_solver.Dx/Dy are already in um.
+    """
+    Ex, Ey, Ez = Y_solver.ex_calc[mode_idx], Y_solver.ey_calc[mode_idx], Y_solver.ez_calc[mode_idx]
+    E_sq = np.abs(Ex)**2 + np.abs(Ey)**2 + np.abs(Ez)**2
+    dA = Y_solver.Dx * Y_solver.Dy
+    numerator = (np.sum(E_sq) * dA) ** 2
+    denominator = np.sum(E_sq ** 2) * dA
+    if denominator == 0 or not np.isfinite(denominator):
+        return 0.0
+    return numerator / denominator

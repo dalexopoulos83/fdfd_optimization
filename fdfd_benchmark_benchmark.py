@@ -66,6 +66,7 @@ def generate_full_report(df, out_dir):
     loss_db = analysis.calculate_db_loss(neff_imag, config.SIM_CFG['wavelength'])
     prop_dist = config.SIM_CFG['wavelength'] / (4 * np.pi * neff_imag) if neff_imag > 1e-12 else 0.0
     gamma = simulation.calculate_gamma_vectorial(win_solver, best_mode, radii, config.SIM_CFG['wavelength'])
+    aeff = simulation.calculate_effective_mode_area(win_solver, best_mode)
     gvd = simulation.calculate_gvd(best_x_norm, config.SIM_CFG['wavelength'])
 
     w_m = config.SIM_CFG['wavelength'] * 1e-6
@@ -92,7 +93,7 @@ def generate_full_report(df, out_dir):
     # Generate Final Report (Console + File)
     report_path = os.path.join(out_dir, "Optimization_Summary.txt")
     analysis.generate_final_report(report_path, best_cost, dict(zip(config.PARAM_NAMES, simulation.denormalize(best_x_norm))),
-                                  neff_real, neff_imag, loss_db, sens_dict, yield_pct, rank_summary, is_valid, best_algo, prop_dist, gvd, gamma, k0, beta)
+                                  neff_real, neff_imag, loss_db, sens_dict, yield_pct, rank_summary, is_valid, best_algo, prop_dist, gvd, gamma, k0, beta, aeff)
 
     # Plot the fields of the winning design
     print("Generating final field plots...")
@@ -119,6 +120,7 @@ def generate_full_report(df, out_dir):
         algo_loss_db = analysis.calculate_db_loss(algo_neff_imag, config.SIM_CFG['wavelength'])
         algo_prop_dist = config.SIM_CFG['wavelength'] / (4 * np.pi * algo_neff_imag) if algo_neff_imag > 1e-12 else 0.0
         algo_gamma = simulation.calculate_gamma_vectorial(algo_solver, algo_mode, algo_radii, config.SIM_CFG['wavelength'])
+        algo_aeff = simulation.calculate_effective_mode_area(algo_solver, algo_mode)
 
         algo_phys = dict(zip(config.PARAM_NAMES, simulation.denormalize(algo_x_norm)))
         matrix_row = {'Algorithm': algo_name, **algo_phys}
@@ -128,7 +130,8 @@ def generate_full_report(df, out_dir):
         matrix_row.update({
             'Cost': algo_cost, 'neff_real': algo_neff_real, 'neff_imag': algo_neff_imag,
             'Loss_dB_per_m': algo_loss_db, 'Prop_Length_um': algo_prop_dist,
-            'Gamma': algo_gamma, 'FOM': algo_gamma * algo_prop_dist, 'Mode_Valid': algo_valid,
+            'Gamma': algo_gamma, 'Aeff_um2': algo_aeff,
+            'FOM': algo_gamma * algo_prop_dist, 'Mode_Valid': algo_valid,
         })
         matrix_rows.append(matrix_row)
 

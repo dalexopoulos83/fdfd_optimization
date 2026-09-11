@@ -6,6 +6,7 @@
         "Ly": 2.0,
         "wavelength": 1.55,
         "n2_si": 4.5e-18,
+        "spacer_material_name": "DDMEBT",
         "n_ddmebt": 1.8,
         "n2_ddmebt": 1.7e-17,
         "rho_ddmebt": 1.0,
