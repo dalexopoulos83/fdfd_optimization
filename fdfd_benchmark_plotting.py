@@ -1,3 +1,4 @@
+import os
 import numpy as np
 import matplotlib.pyplot as plt
 
@@ -83,11 +84,15 @@ def plotFields(Y, NN, nmodes, ploting_mode, Nx, Ny, Lx, Ly, i, title, file_name,
         draw_structure_boundaries(Y, ax=ax)
         if saveFile:
             plt.savefig(f"{file_name}_{label}.pdf", format='pdf')
+            plt.savefig(f"{file_name}_{label}.jpg", format='jpg', dpi=300)
         plt.show()
 
     # Profile Plot
     plt.figure()
-    plt.title(f'Mode {ploting_mode} Profile {title}')
+    # Deliberately omits the raw eigenmode slot index (`ploting_mode`): it's an
+    # arbitrary `eigs` return-order artifact, not physically meaningful or
+    # comparable across runs/designs (see PHYSICS_METRICS.md §5).
+    plt.title(f'Profile {title}')
     # Plotting a cut through the center of the waveguide (x=0)
     center_x_idx = int(Nx/2)
     plt.plot(np.linspace(Y.ymin, Y.ymax, Ny), np.abs(E_norm[i, ploting_mode, center_x_idx, :]))
@@ -109,6 +114,7 @@ def plotFields(Y, NN, nmodes, ploting_mode, Nx, Ny, Lx, Ly, i, title, file_name,
             
     if saveFile:
         plt.savefig(f"{file_name}_Profile.pdf", format='pdf')
+        plt.savefig(f"{file_name}_Profile.jpg", format='jpg', dpi=300)
     plt.show()
 
     # Structure Plot
@@ -120,6 +126,7 @@ def plotFields(Y, NN, nmodes, ploting_mode, Nx, Ny, Lx, Ly, i, title, file_name,
     draw_structure_boundaries(Y, ax=ax)
     if saveFile:
         plt.savefig(f"{file_name}_Structure.pdf", format='pdf')
+        plt.savefig(f"{file_name}_Structure.jpg", format='jpg', dpi=300)
     plt.show()
 
     # Imaginary part of Structure
@@ -131,4 +138,91 @@ def plotFields(Y, NN, nmodes, ploting_mode, Nx, Ny, Lx, Ly, i, title, file_name,
     draw_structure_boundaries(Y, ax=ax)
     if saveFile:
         plt.savefig(f"{file_name}_Structure_Imag.pdf", format='pdf')
+        plt.savefig(f"{file_name}_Structure_Imag.jpg", format='jpg', dpi=300)
+    plt.show()
+
+def plot_combined_normalized_fields(entries, out_dir, filename="Combined_NormalizedE_Fields", max_cols=3):
+    """
+    Multi-panel comparison of the normalized |E| field map for each
+    algorithm's winning design, one subplot per algorithm, wrapped into a
+    grid of at most `max_cols` panels per row instead of a single wide row.
+
+    `entries` is a list of dicts: {'name': str, 'solver': yee_grid, 'mode': int}.
+    """
+    n = len(entries)
+    if n == 0:
+        return
+
+    n_cols = min(n, max_cols)
+    n_rows = int(np.ceil(n / n_cols))
+
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(5 * n_cols, 5 * n_rows), squeeze=False)
+    flat_axes = axes.flatten()
+
+    for ax, entry in zip(flat_axes, entries):
+        Y = entry['solver']
+        mode = entry['mode']
+        e_norm = np.abs(Y.norm_e_calc[mode])
+        im = ax.pcolor(e_norm.T)
+        ax.set_title(f"{entry['name']}\n" + rf"$n_{{eff}}$: {Y.neff_q[mode]:.4f}")
+        draw_structure_boundaries(Y, ax=ax)
+        fig.colorbar(im, ax=ax)
+
+    for ax in flat_axes[n:]:
+        ax.axis('off')
+
+    plt.tight_layout()
+    base_path = os.path.join(out_dir, filename)
+    plt.savefig(base_path + ".pdf", format='pdf')
+    plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
+    plt.show()
+
+def plot_combined_profiles(entries, out_dir, filename="Combined_Profiles", max_cols=3):
+    """
+    Multi-panel comparison of the |E| profile cut (through x=0) for each
+    algorithm's winning design, one subplot per algorithm, wrapped into a
+    grid of at most `max_cols` panels per row instead of a single wide row.
+
+    `entries` is a list of dicts: {'name': str, 'solver': yee_grid, 'mode': int, 'radii': tuple}.
+    """
+    import fdfd_benchmark_config as config  # Local import to avoid circular dependency at top level
+
+    n = len(entries)
+    if n == 0:
+        return
+
+    n_cols = min(n, max_cols)
+    n_rows = int(np.ceil(n / n_cols))
+
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(5 * n_cols, 4.5 * n_rows), squeeze=False)
+    flat_axes = axes.flatten()
+
+    for ax, entry in zip(flat_axes, entries):
+        Y = entry['solver']
+        mode = entry['mode']
+        radii = entry.get('radii')
+        center_x_idx = int(Y.Nx / 2)
+        e_norm = np.abs(Y.norm_e_calc[mode])
+
+        ax.plot(np.linspace(Y.ymin, Y.ymax, Y.Ny), e_norm[center_x_idx, :])
+        ax.set_title(entry['name'])
+        ax.set_xlabel(r'Y ($\mu m$)')
+        ax.set_ylabel('|E|')
+
+        if radii is not None and config.STRUCT_TYPE == 'rectangular' and len(radii) == 4:
+            w_wg, h_si, h_spacer, h_metal = radii
+            y_levels = [0, h_si, h_si + h_spacer, h_si + h_spacer + h_metal]
+            labels = ['Substrate', 'Si', 'Spacer', 'Metal']
+            colors = ['k', 'r', 'b', 'g']
+            for y_lev, col, lbl in zip(y_levels, colors, labels):
+                ax.axvline(x=y_lev, color=col, linestyle='--', label=lbl, alpha=0.6)
+            ax.legend(fontsize=8)
+
+    for ax in flat_axes[n:]:
+        ax.axis('off')
+
+    plt.tight_layout()
+    base_path = os.path.join(out_dir, filename)
+    plt.savefig(base_path + ".pdf", format='pdf')
+    plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()

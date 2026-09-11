@@ -1,4 +1,5 @@
 import numpy as np
+from scipy.special import expit
 import fdfd_benchmark_config as config
 
 try:
@@ -37,15 +38,17 @@ def get_solver_instance(x_norm, wavelength=None):
 
         n_si = 3.47
         n_sio2 = 1.444
+        n_ddmebt = config.SIM_CFG.get('n_ddmebt', 1.8)
         n_air = 1.0
-        Lx, Ly = 2.0, 2.0
+        Lx = config.SIM_CFG.get('Lx', 2.0)
+        Ly = config.SIM_CFG.get('Ly', 2.0)
 
         f_dict = [
             {'type': 'rectangle', 'x1': -np.inf, 'x2': +np.inf, 'y1': -np.inf, 'y2': +np.inf, 'e_value_inside': n_air**2},
             {'type': 'rectangle', 'x1': -np.inf, 'x2': +np.inf, 'y1': -np.inf, 'y2': 0.0, 'e_value_inside': n_sio2**2},
             {'type': 'multilayer_rect', 'x0': 0.0, 'y0': 0.0, 'width': w_wg, 'layers': [
                  {'height': h_si, 'e_value_inside': n_si**2},
-                 {'height': h_spacer, 'e_value_inside': n_sio2**2},
+                 {'height': h_spacer, 'e_value_inside': n_ddmebt**2},
                  {'height': h_metal, 'e_value_inside': n3_complex**2}
             ]}
         ]
@@ -53,11 +56,13 @@ def get_solver_instance(x_norm, wavelength=None):
 
     wl = wavelength if wavelength is not None else config.SIM_CFG.get('wavelength', 1.55)
     N = config.SIM_CFG.get('N', 100)
-    
-    s = yee_grid(Nx=N, Ny=N, Dx=Lx/N, Dy=Ly/N, 
-                 calldicts=f_dict, xmin=-Lx/2, ymin=-Ly/2, 
-                 omega=2*np.pi*config.C0/wl, nmodes=config.SIM_CFG.get('nmodes', 3), ntarget=nt)
-                 
+
+    s = yee_grid(Nx=N, Ny=N, Dx=Lx/N, Dy=Ly/N,
+                 calldicts=f_dict, xmin=-Lx/2, ymin=-Ly/2,
+                 omega=2*np.pi*config.C0/wl, nmodes=config.SIM_CFG.get('nmodes', 3), ntarget=nt,
+                 dPML=config.SIM_CFG.get('dPML', 5), order=config.SIM_CFG.get('order', 2),
+                 R0=config.SIM_CFG.get('R0', 1e-17), sigma_max=config.SIM_CFG.get('sigma_max', 1.0))
+
     return s, geom_params
 
 def calculate_power_confinement(Y_solver, *geom_params):
@@ -86,6 +91,31 @@ def calculate_power_confinement(Y_solver, *geom_params):
         mask_core = (X >= x_min) & (X <= x_max) & (Y >= 0) & (Y <= h_si)
         mask_clad = (Y < 0)
         mask_edge = (Y > (h_si + h_spacer + h_metal + 0.2))
+        # The confinement test spans BOTH waveguides -- the photonic one
+        # (Si core, mask_core) and the plasmonic one (spacer/gap,
+        # mask_target) -- not the gap alone. Gating validity on the gap
+        # alone forced the optimizer to drain energy out of the Si core to
+        # satisfy it, which collapses the mode onto the pure-SPP branch
+        # (confirmed: a design with 62.6% gap/19.2% core confinement had
+        # Lp=4.8um, on par with a bare metal-dielectric plasmonic mode, not
+        # a hybrid one). A genuine hybrid mode should keep most of its
+        # energy somewhere in the guiding stack (core+gap combined) rather
+        # than leaking into the cladding/substrate/background -- how that
+        # energy splits between core and gap is then left for the cost
+        # function's own Lp/gamma tradeoff to discover, instead of being
+        # dictated by the validity gate.
+        mask_waveguide = mask_target | mask_core
+
+    # A mode only counts as "valid" if the waveguide (core+gap combined)
+    # field is genuinely stronger than the rest of the structure (metal +
+    # everywhere else), not merely if its peak pixel edges out the core's
+    # peak (the old `I_target_max > I_core_max` check passed even when the
+    # spacer held a vanishing fraction of the total field) and not merely if
+    # it clears a low floor (a low floor let the optimizer chase Lp/gamma
+    # with a field that barely touches the waveguide at all).
+    # min_confinement_margin=1.2 requires the waveguide to hold at least 20%
+    # more energy than everywhere else combined (conf > ~54.5% of total).
+    min_confinement_margin = config.SIM_CFG.get('min_confinement_margin', 1.2)
 
     # Iterate over all modes to find the best one
     for m in range(Y_solver.nmodes):
@@ -94,13 +124,11 @@ def calculate_power_confinement(Y_solver, *geom_params):
             P_tot = np.sum(E_sq) * Dx * Dy
             if P_tot == 0 or np.isnan(P_tot): continue
 
-            conf = np.sum(E_sq[mask_target]) * Dx * Dy / P_tot
-            
+            conf = np.sum(E_sq[mask_waveguide]) * Dx * Dy / P_tot
+
             if True: # Rectangular Logic
-                I_target_max = np.max(E_sq[mask_target]) if np.any(mask_target) else 0.0
-                I_core_max = np.max(E_sq[mask_core]) if np.any(mask_core) else 0.0
-                
-                is_valid = I_target_max > I_core_max
+                conf_rest = 1.0 - conf
+                is_valid = conf > min_confinement_margin * conf_rest
                 metric = conf
                 selection_score = conf + (10.0 if is_valid else 0.0)
 
@@ -111,6 +139,27 @@ def calculate_power_confinement(Y_solver, *geom_params):
         except: continue
 
     return best_res[0], best_res[1], best_res[2], best_idx
+
+def calc_confinement_penalty(conf):
+    """
+    Smooth (sigmoid) stand-in for the hard `if not is_valid: cost += 2000`
+    step, for use in the optimizer's cost function only (the `is_valid`
+    boolean from calculate_power_confinement, used for reporting/plots,
+    still applies the exact same hard threshold).
+
+    A hard step makes the finite-difference gradient that L-BFGS-B (and any
+    other local/gradient-based search) relies on meaningless right at the
+    validity boundary -- a design at 54.4% confinement and one at 54.6% are
+    physically almost identical, but differ in cost by ~2000. This ramps
+    smoothly through the exact same threshold (conf > margin*(1-conf))
+    instead, via a sigmoid centered on that boundary, so local search can
+    follow a slope toward validity rather than hitting a wall.
+    """
+    margin = config.SIM_CFG.get('min_confinement_margin', 1.2)
+    steepness = config.SIM_CFG.get('confinement_penalty_steepness', 20.0)
+    slack = conf - margin * (1.0 - conf)
+    gate = expit(-steepness * slack)
+    return 2000.0 * gate
 
 def calculate_gvd(x_norm, center_lambda_um):
     """Calculates Group Velocity Dispersion (GVD) in ps/(nm*km)."""
@@ -163,6 +212,7 @@ def calculate_gamma_vectorial(Y_solver, mode_idx, geom_params, wavelength_um):
         w_wg, h_si, h_spacer, h_metal = geom_params
         n_si = 3.47
         n_sio2 = 1.444
+        n_ddmebt = config.SIM_CFG.get('n_ddmebt', 1.8)
         n_metal_real = config.SIM_CFG.get('n3_real', 0.1453)
 
         n_real_grid[Y_grid < 0] = n_sio2
@@ -171,7 +221,9 @@ def calculate_gamma_vectorial(Y_solver, mode_idx, geom_params, wavelength_um):
         n2_grid[mask_si] = config.SIM_CFG.get('n2_si', 4.5e-18)
         rho_grid[mask_si] = config.SIM_CFG.get('rho_si', 1.27)
         mask_spacer = (X >= -w_wg/2) & (X <= w_wg/2) & (Y_grid >= h_si) & (Y_grid < h_si + h_spacer)
-        n_real_grid[mask_spacer] = n_sio2
+        n_real_grid[mask_spacer] = n_ddmebt
+        n2_grid[mask_spacer] = config.SIM_CFG.get('n2_ddmebt', 1.7e-17)
+        rho_grid[mask_spacer] = config.SIM_CFG.get('rho_ddmebt', 1.0)
         mask_metal = (X >= -w_wg/2) & (X <= w_wg/2) & (Y_grid >= h_si + h_spacer) & (Y_grid < h_si + h_spacer + h_metal)
         n_real_grid[mask_metal] = n_metal_real
     
@@ -182,10 +234,20 @@ def calculate_gamma_vectorial(Y_solver, mode_idx, geom_params, wavelength_um):
     Hx, Hy = Y_solver.hx[mode_idx], Y_solver.hy[mode_idx]
 
     # Denominator
+    # gamma = k0 * eps0_div_mu0 * numerator / denominator is scale-invariant:
+    # eigs() returns eigenvectors with an arbitrary (non-physical) norm, so E
+    # and H here can be many orders of magnitude smaller than "real" V/m or
+    # A/m fields -- but numerator ~ |E|^4 and denominator ~ (E*H)^2 both scale
+    # as (arbitrary factor)^4, so the ratio is unaffected regardless of that
+    # scale. A magnitude-based cutoff like `denominator < 1e-60` is therefore
+    # wrong here: it silently zeroed out gamma for essentially every design,
+    # since these fields routinely land in the 1e-70 to 1e-90 range. The only
+    # real failure mode is an exact/degenerate zero (no net power flow) or a
+    # non-finite result, which is what this guards against instead.
     Sz_complex = Ex * np.conj(Hy) - Ey * np.conj(Hx)
     integral_Sz_complex = np.sum(Sz_complex) * Dx_m * Dy_m
     denominator = np.abs(integral_Sz_complex)**2
-    if denominator < 1e-60: return 0.0
+    if denominator == 0 or not np.isfinite(denominator): return 0.0
 
     # Numerator
     E_sq_abs = np.abs(Ex)**2 + np.abs(Ey)**2 + np.abs(Ez)**2

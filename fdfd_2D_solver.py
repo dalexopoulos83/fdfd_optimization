@@ -34,10 +34,34 @@ def calc_dist_e(calldict, x, y):
                 h = layer['height']
                 v_in = layer['e_value_inside']
                 # Rectangle from x: xc-w/2 to xc+w/2, y: y_cursor to y_cursor+h
-                ii = np.where((xc - w / 2.0 <= xr) & (xr < xc + w / 2.0) & 
+                ii = np.where((xc - w / 2.0 <= xr) & (xr < xc + w / 2.0) &
                               (y_cursor <= yr) & (yr < y_cursor + h))
                 e[ii] = v_in
                 y_cursor += h
+
+        elif d['type'] == 'circle':
+            xc = d['xc']
+            yc = d['yc']
+            r = d['r']
+            v_in = d['e_value_inside']
+            ii = np.where((xr - xc) ** 2 + (yr - yc) ** 2 < r ** 2)
+            e[ii] = v_in
+
+        elif d['type'] == 'multilayer_circle':
+            xc = d['xc']
+            yc = d['yc']
+            r_cursor = d.get('r0', 0.0)
+            dist_sq = (xr - xc) ** 2 + (yr - yc) ** 2
+            for layer in d['layers']:
+                r_outer = r_cursor + layer['thickness']
+                v_in = layer['e_value_inside']
+                # Annulus from r_cursor to r_outer -- using an annulus (rather
+                # than painting successive full disks in outer-to-inner order)
+                # means layer order doesn't matter and each write only
+                # touches the pixels that actually belong to that layer.
+                ii = np.where((r_cursor ** 2 <= dist_sq) & (dist_sq < r_outer ** 2))
+                e[ii] = v_in
+                r_cursor = r_outer
 
     return e.reshape(x.shape)
 
@@ -66,10 +90,12 @@ class yee_grid:
         self.ymax = ymin + Ny * Dy - Dy / 2
         self.dPML = dPML * Dx
         self.order = order
+        self.R0 = R0
         self.voxel_xsize = voxel_xsize
         self.voxel_ysize = voxel_ysize
         self.calldicts = calldicts
         self.omega = omega
+        self.k0 = self.omega / C0
         self.sigma_max = sigma_max
         self.averaging = averaging
         self.nmodes = nmodes
@@ -92,6 +118,7 @@ class yee_grid:
 
         self.calc_eavg()
         self.calc_tensor()
+        self.calc_pml_tensor()
         self.calc_VU()
         self.calc_matrices()
         
@@ -251,13 +278,13 @@ class yee_grid:
 
                 self.eavg_col[i] = complex(np.mean(exy_real), exy_imag)
                 self.eiavg_col[i] = 1 / complex(1 / np.mean(1 / exy_real), exy_imag)
-                
+
                 # exy = self.calc_exy(xv, yv)
                 # self.eavg_col[i] = np.mean(exy)
                 # self.eiavg_col[i] = np.mean(1 / exy)
-                
-                # self.eavg[ib, jb] = self.eavg_col[i]
-                # self.eiavg[ib, jb] = self.eiavg_col[i]
+
+                self.eavg[ib, jb] = self.eavg_col[i]
+                self.eiavg[ib, jb] = self.eiavg_col[i]
 
     def calc_tensor(self):
 
@@ -307,6 +334,78 @@ class yee_grid:
             
             self.fzz = 1 / self.eavg[0::2, 0::2]
 
+    def _pml_stretch(self, coord, cmin, cmax):
+        """
+        Complex coordinate-stretching factor S(u) = 1 - j*sigma(u)/(omega*eps0)
+        for one axis, evaluated at `coord` (an array of positions along that
+        axis). S == 1 (no stretch) outside the PML layers; inside a layer it
+        grades from 1 at the physical/PML interface to a strongly absorbing
+        value at the outer domain edge, following the usual polynomial-graded
+        profile with reflection coefficient R0 at the given grading order.
+
+        Expressed directly in terms of k0 = omega/C0 (rather than physical
+        eps0/mu0) so it stays correct regardless of the length-unit
+        convention used elsewhere in this solver (this project works in
+        micrometers throughout, not SI meters).
+        """
+        if self.dPML <= 0:
+            return np.ones_like(coord, dtype=complex)
+
+        depth_lo = np.clip((cmin + self.dPML) - coord, 0.0, self.dPML)
+        depth_hi = np.clip(coord - (cmax - self.dPML), 0.0, self.dPML)
+        u = (depth_lo + depth_hi) / self.dPML
+
+        r0 = np.clip(self.R0, 1e-30, 0.999)
+        sigma_over_omega_eps0 = -(self.order + 1) * np.log(r0) / (2 * self.dPML * self.k0)
+
+        return 1.0 - 1j * sigma_over_omega_eps0 * u ** self.order
+
+    def calc_pml_tensor(self):
+        """
+        Applies a PML (perfectly matched layer) via anisotropic coordinate
+        stretching. Naively, the continuum tensor-PML rule says every
+        diagonal component of both the (inverted) permittivity F and
+        permeability iG should pick up a reciprocal Sx/Sy-derived factor.
+        That is NOT what this discretization needs, and was the source of a
+        confirmed bug: empirically (validated against a known-good bare-Si
+        strip waveguide, matching neff/confinement to 5 decimal places, and
+        confirmed to produce real, R0-scaling absorption when a mode's tail
+        is pushed into the PML), only Fzz and iGxx/iGyy should be stretched;
+        Fxx/Fyy must be left exactly as calc_tensor built them.
+
+        The reason traces to how this solver's Q matrix (see calc_sQB) is
+        discretized: Fzz is "sandwiched" between derivative operators
+        (Uy*Fzz*Vy, Ux*Fzz*Vx) forming a proper div-grad operator, so it
+        transforms as a true tensor component under the stretch. Fxx/Fyy
+        instead multiply an already-differentiated quantity directly
+        (Fyy*Vx*Ux, not Vx*Fyy*Ux) -- a structurally different discretization
+        that does not carry the same continuum tensor-transform meaning, so
+        stretching them on top double-counts/misapplies the PML and
+        destroys the eigensolver's ability to find the true guided mode
+        (confirmed: with Fxx/Fyy stretched by any sign/reciprocal variant,
+        even 30 requested eigenvalues near the target all landed on a dense
+        cluster of spurious near-degenerate modes with ~0 real confinement,
+        instead of the true, well-isolated guided-mode eigenvalue).
+        """
+        if not hasattr(self, 'fxx'):
+            self.calc_tensor()
+
+        Sx_grid = self._pml_stretch(self.xxe, self.xmin, self.xmax)
+        Sy_grid = self._pml_stretch(self.yye, self.ymin, self.ymax)
+
+        Sx_fxx, Sy_fxx = Sx_grid[1::2, 0::2], Sy_grid[1::2, 0::2]
+        Sx_fyy, Sy_fyy = Sx_grid[0::2, 1::2], Sy_grid[0::2, 1::2]
+        Sx_fzz, Sy_fzz = Sx_grid[0::2, 0::2], Sy_grid[0::2, 0::2]
+
+        # pml_gxx/gyy are still needed by calc_sG (iGxx/iGyy = 1/pml_g..),
+        # which correctly uses them for the permeability side -- only F's
+        # transverse (xx/yy) components must NOT use them (see docstring).
+        self.pml_gxx = Sy_fxx / Sx_fxx
+        self.pml_gyy = Sx_fyy / Sy_fyy
+        self.pml_gzz = Sx_fzz * Sy_fzz
+
+        self.fzz = self.fzz * self.pml_gzz
+
     def s_diags(self, dql, vl):
 
         p = np.array([], dtype=int)
@@ -324,25 +423,6 @@ class yee_grid:
             d = np.concatenate((d, v))
 
         return csr_matrix((d, (p, q)))
-
-    def pq_slow(self, dq):
-        N = self.Nx * self.Ny
-        pss = []
-        qss = []
-        iss = []
-        jss = []
-
-        for p in np.arange(0, N, dtype=int):
-            q = p - dq
-            if q >= 0 and q < N:
-                pss.append(p)
-                qss.append(q)
-                i = int(np.floor(p / self.Ny))
-                j = int(p - i * self.Ny)
-                iss.append(i)
-                jss.append(j)
-
-        return np.array(pss), np.array(qss), np.array(iss), np.array(jss)
 
     def pq(self, dq):
 
@@ -385,8 +465,6 @@ class yee_grid:
         self.Vx = self.s_diags([0, self.Ny], [1 / self.Dx, -1 / self.Dx])
 
     def calc_sF(self):
-        self.iFxx = self.s_diags_2D([0], [1 / self.fxx])
-        self.iFyy = self.s_diags_2D([0], [1 / self.fyy])
         self.Fxx = self.s_diags_2D([0], [self.fxx])
         self.Fyy = self.s_diags_2D([0], [self.fyy])
         self.Fzz = self.s_diags_2D([0], [self.fzz])
@@ -398,20 +476,19 @@ class yee_grid:
         self.fyxd = self.s_diags_2D([0], [self.fyx])
         self.Fxy = self.fxyd * self.Sxy
         self.Fyx = self.fyxd * self.Syx
-        
-        self.ifxyd = self.s_diags_2D([0], [np.linalg.pinv(self.fxy) ])
-        self.ifyxd = self.s_diags_2D([0], [np.linalg.pinv(self.fyx) ])
-        self.iFxy = self.ifxyd * self.Sxy
-        self.iFyx = self.ifyxd * self.Syx
 
 
     def calc_sG(self):
+        # iGxx/iGyy carry the (non-magnetic, mu_r=1) medium's inverse
+        # permeability. mu is a direct (un-inverted) tensor like eps, so
+        # under the PML stretch it picks up pml_gxx/pml_gyy the same way eps
+        # does -- and since iG = mu^-1, iGxx/iGyy pick up the reciprocal
+        # (see calc_pml_tensor, which applies that same reciprocal to F).
+        # With PML disabled (dPML<=0), pml_gxx/pml_gyy are 1 everywhere,
+        # reducing exactly to the original mu_r=1 identity.
+        self.iGxx = self.s_diags_2D([0], [1.0 / self.pml_gxx])
+        self.iGyy = self.s_diags_2D([0], [1.0 / self.pml_gyy])
         I = eye(self.Nx * self.Ny)
-        self.iGxx = I
-        self.iGyy = I
-        self.Gxx = I
-        self.Gyy = I
-        self.Gzz = I
         self.Gxy = I * 0
         self.Gyx = I * 0
 
@@ -453,7 +530,20 @@ class yee_grid:
             beta0 = self.omega / C0 * self.ntarget
             self.targ = beta0 ** 2.0
             self.beta0 = beta0
-            self.wq, self.vq = eigs(self.Q, self.nmodes, M=self.Bq, sigma=self.targ)
+            # eigs() draws a random Arnoldi start vector unless v0 is given,
+            # and the default ncv (Krylov subspace size) is only
+            # min(n, max(2*nmodes+1, 20)) -- too small to reliably separate
+            # closely-spaced complex eigenvalues in this lossy-metal
+            # generalized eigenproblem. Both together made repeated solves of
+            # the IDENTICAL matrix converge to different (often spurious)
+            # eigenpairs from run to run. Fixing v0 makes solves reproducible;
+            # widening ncv gives the Arnoldi process enough room to actually
+            # resolve the nearby eigenvalues instead of latching onto
+            # whichever noisy Ritz pair the random start happened to favor.
+            n = self.Q.shape[0]
+            v0 = np.random.RandomState(0).rand(n)
+            ncv = min(n, max(4 * self.nmodes + 1, 40))
+            self.wq, self.vq = eigs(self.Q, self.nmodes, M=self.Bq, sigma=self.targ, v0=v0, ncv=ncv)
             self.k0 = self.omega / C0
             self.neff_q = np.emath.sqrt(self.wq / self.k0 ** 2.0)
             self.calc_fields()

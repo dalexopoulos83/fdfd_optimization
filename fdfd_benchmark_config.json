@@ -2,10 +2,13 @@
     "simulation": {
         "N": 100,
         "structure_type": "rectangular",
-        "Lx": 1.5,
-        "Ly": 1.5,
+        "Lx": 2.0,
+        "Ly": 2.0,
         "wavelength": 1.55,
         "n2_si": 4.5e-18,
+        "n_ddmebt": 1.8,
+        "n2_ddmebt": 1.7e-17,
+        "rho_ddmebt": 1.0,
         "n1": 3.455,
         "n2": 1.445,
         "n3_real": 0.1453,
@@ -19,6 +22,8 @@
         "order": 2,
         "R0": 1e-17,
         "sigma_max": 1.0,
+        "min_confinement_margin": 1.2,
+        "confinement_penalty_steepness": 20.0,
         "averaging": "tensor",
         "materials_list": [
             {"name": "Silver (Ag)", "real": 0.1453, "imag": 11.3587},
@@ -28,9 +33,9 @@
         ]
     },
     "optimization": {
-        "algorithms": ["1","2"],
+        "algorithms": ["1","2","3","4","5","6","7","8","9","10","11"],
         "n_evals": 100,
-        "n_rounds": 2,
+        "n_rounds": 100,
         "weights": {"W_L": 1.0, "W_P": 80.0, "W_S": 1.0, "W_Ratio": 80.0},
         "objective_mode": "nonlinear",
         "weights_nonlinear": {"W_Prop": 0.5, "W_Gamma": 0.5},
