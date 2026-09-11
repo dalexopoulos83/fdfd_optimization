@@ -196,6 +196,21 @@ no longer silently diverge for the same geometry.
   are broken by confinement. (This scoring, used only to pick the best of the `nmodes` returned
   eigenpairs, still uses the hard `is_valid` boolean — only the cost function uses the smooth
   penalty.)
+* **The winning mode's index (`best_mode`) is not physically meaningful and is expected to vary
+  between runs/designs.** `eigs` (shift-invert Arnoldi, §2) does not return its `nmodes` eigenpairs
+  in any guaranteed order (e.g. sorted by $n_{eff}$) — index `m` is just whichever slot a given
+  eigenpair happened to converge into for *that* solve. `calculate_power_confinement` then picks
+  whichever slot scores best by the rule above and reports that raw index as `best_mode` — this is
+  the number that shows up as "Mode `N`" in the field-plot titles/filenames
+  (`plotFields`/`FieldPlot_*_Profile*` in `fdfd_benchmark_plotting.py`) and as `ploting_mode` in
+  `fdfd_benchmark_benchmark.py`. Two different solves — different designs (different `BestX`
+  geometry), different grid resolution `N`, or even the same geometry re-solved with a different
+  eigensolver seed/`ncv` — assemble a different eigenproblem each time, so the eigenpair that ends
+  up in, say, slot 0 for one design can land in slot 1 for another; **`best_mode` differing across
+  two results folders (e.g. `Mode 0` in one run's `FieldPlot_Profile` vs `Mode 1` in another's) is
+  expected behavior, not a bug or a sign the physical mode changed character.** Only the selected
+  eigenpair's own $n_{eff}$/confinement/field shape are meaningful and comparable across runs —
+  never the raw index itself.
 
 ## 6. Effective Index ($n_{eff}$)
 

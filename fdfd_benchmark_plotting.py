@@ -89,7 +89,10 @@ def plotFields(Y, NN, nmodes, ploting_mode, Nx, Ny, Lx, Ly, i, title, file_name,
 
     # Profile Plot
     plt.figure()
-    plt.title(f'Mode {ploting_mode} Profile {title}')
+    # Deliberately omits the raw eigenmode slot index (`ploting_mode`): it's an
+    # arbitrary `eigs` return-order artifact, not physically meaningful or
+    # comparable across runs/designs (see PHYSICS_METRICS.md §5).
+    plt.title(f'Profile {title}')
     # Plotting a cut through the center of the waveguide (x=0)
     center_x_idx = int(Nx/2)
     plt.plot(np.linspace(Y.ymin, Y.ymax, Ny), np.abs(E_norm[i, ploting_mode, center_x_idx, :]))
