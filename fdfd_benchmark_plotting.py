@@ -86,6 +86,7 @@ def plotFields(Y, NN, nmodes, ploting_mode, Nx, Ny, Lx, Ly, i, title, file_name,
             plt.savefig(f"{file_name}_{label}.pdf", format='pdf')
             plt.savefig(f"{file_name}_{label}.jpg", format='jpg', dpi=300)
         plt.show()
+        plt.close()
 
     # Profile Plot
     plt.figure()
@@ -116,6 +117,7 @@ def plotFields(Y, NN, nmodes, ploting_mode, Nx, Ny, Lx, Ly, i, title, file_name,
         plt.savefig(f"{file_name}_Profile.pdf", format='pdf')
         plt.savefig(f"{file_name}_Profile.jpg", format='jpg', dpi=300)
     plt.show()
+    plt.close()
 
     # Structure Plot
     plt.figure()
@@ -128,6 +130,7 @@ def plotFields(Y, NN, nmodes, ploting_mode, Nx, Ny, Lx, Ly, i, title, file_name,
         plt.savefig(f"{file_name}_Structure.pdf", format='pdf')
         plt.savefig(f"{file_name}_Structure.jpg", format='jpg', dpi=300)
     plt.show()
+    plt.close()
 
     # Imaginary part of Structure
     plt.figure()
@@ -140,6 +143,7 @@ def plotFields(Y, NN, nmodes, ploting_mode, Nx, Ny, Lx, Ly, i, title, file_name,
         plt.savefig(f"{file_name}_Structure_Imag.pdf", format='pdf')
         plt.savefig(f"{file_name}_Structure_Imag.jpg", format='jpg', dpi=300)
     plt.show()
+    plt.close()
 
 def plot_combined_normalized_fields(entries, out_dir, filename="Combined_NormalizedE_Fields", max_cols=3):
     """
@@ -176,6 +180,7 @@ def plot_combined_normalized_fields(entries, out_dir, filename="Combined_Normali
     plt.savefig(base_path + ".pdf", format='pdf')
     plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()
+    plt.close(fig)
 
 def plot_combined_profiles(entries, out_dir, filename="Combined_Profiles", max_cols=3):
     """
@@ -226,3 +231,4 @@ def plot_combined_profiles(entries, out_dir, filename="Combined_Profiles", max_c
     plt.savefig(base_path + ".pdf", format='pdf')
     plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()
+    plt.close(fig)

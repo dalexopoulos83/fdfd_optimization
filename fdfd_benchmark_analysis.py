@@ -88,6 +88,7 @@ def plot_convergence(convergence_data, out_dir, filename="Convergence_Plot.pdf",
     plt.savefig(base_path + ".pdf", format='pdf')
     plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()
+    plt.close()
 
 def _plot_best_so_far(metric_data, out_dir, filename, ylabel, title, yscale='log', max_evals=None):
     """Generates a plot of the average best-found-so-far value of a per-eval metric,
@@ -126,6 +127,7 @@ def _plot_best_so_far(metric_data, out_dir, filename, ylabel, title, yscale='log
     plt.savefig(base_path + ".pdf", format='pdf')
     plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()
+    plt.close()
 
 def plot_fom_convergence(fom_data, out_dir, filename="FOM_Convergence_Plot.pdf", max_evals=None):
     """Generates a plot of the average FOM convergence (max found so far) for each algorithm."""
@@ -181,6 +183,7 @@ def plot_algorithm_ranking(rank_df, out_dir, filename="Algorithm_Ranking.pdf"):
     plt.savefig(base_path + ".pdf", format='pdf')
     plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()
+    plt.close()
 
 def render_best_designs_matrix(matrix_df, out_dir, filename="Best_Designs_Matrix"):
     """Saves the per-algorithm best-design matrix as CSV and as a rendered table image."""
@@ -206,6 +209,7 @@ def render_best_designs_matrix(matrix_df, out_dir, filename="Best_Designs_Matrix
     plt.savefig(base_path + ".pdf", format='pdf')
     plt.savefig(base_path + ".jpg", format='jpg', dpi=300)
     plt.show()
+    plt.close(fig)
 
 def generate_final_report(path, best_cost, best_phys, neff_real, neff_imag, loss_db, sens, yield_val, rank_df, is_valid, best_algo, prop_dist, gvd, gamma, k0, beta, aeff):
     """Prints results to console and saves a summary file."""

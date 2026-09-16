@@ -72,6 +72,7 @@ def plot_benchmark_metrics(output_dir):
     base_summary_name = csv_path.replace('.csv', '_Summary_Plots')
     plt.savefig(base_summary_name + ".pdf", format='pdf')
     plt.savefig(base_summary_name + ".jpg", format='jpg', dpi=300)
+    plt.close(fig)
     print("Summary plots saved (PDF/JPG).")
 
     # 7.1 Separate Plot: Average Cost
