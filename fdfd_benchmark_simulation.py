@@ -128,9 +128,31 @@ def calculate_power_confinement(Y_solver, *geom_params):
 
             if True: # Rectangular Logic
                 conf_rest = 1.0 - conf
-                is_valid = conf > min_confinement_margin * conf_rest
+                # This structure is built entirely from passive lossy
+                # materials (Ag/Au/Cu/Al metal, lossless dielectrics -- see
+                # get_solver_instance) and no gain medium anywhere, so it can
+                # only support net *loss*, never net gain: a negative
+                # Im(neff_q) is always a numerical artifact, not physics.
+                # In practice this shows up at unresolved near-degenerate
+                # mode crossings, where `eigs` can return a spurious
+                # eigenpair -- confirmed directly: a design with conf=0.60%
+                # (i.e. already failing the confinement gate below) and
+                # Im(neff)=-2.1e-4 was, before this check existed, still
+                # reachable as a reported "valid" result via a different
+                # near-degenerate round, producing an FOM ~20x anything else
+                # in the whole study. Reject it outright here rather than
+                # letting downstream code silently report np.abs() of it as
+                # if it were ordinary loss.
+                is_physical = np.imag(Y_solver.neff_q[m]) >= 0
+                is_valid = is_physical and (conf > min_confinement_margin * conf_rest)
                 metric = conf
                 selection_score = conf + (10.0 if is_valid else 0.0)
+                if not is_physical:
+                    # Keep this from winning mode selection even as a last
+                    # resort when nothing else clears the confinement gate --
+                    # an invalid-but-physical mode is still a better answer
+                    # than an unphysical one.
+                    selection_score -= 100.0
 
             if selection_score > best_metric:
                 best_metric = selection_score
