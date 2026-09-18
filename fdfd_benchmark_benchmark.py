@@ -110,7 +110,15 @@ def generate_full_report(df, out_dir):
     for _, row in best_per_algo.iterrows():
         algo_name = row['Algorithm']
         algo_cost = row['Cost']
-        algo_x_norm = np.array(json.loads(row['BestX']))
+        best_x_json = json.loads(row['BestX'])
+        if best_x_json is None:
+            # This algorithm never produced a single successful evaluation
+            # in its best round (BestX logged as null) -- nothing to solve
+            # or plot for it, so skip it rather than crashing the whole
+            # per-algorithm comparison over one algorithm's total failure.
+            print(f"  Skipping {algo_name}: no successful evaluation in its best round (BestX is null).")
+            continue
+        algo_x_norm = np.array(best_x_json)
 
         algo_solver, algo_radii = simulation.get_solver_instance(algo_x_norm)
         algo_solver.solve()
@@ -147,15 +155,61 @@ def generate_full_report(df, out_dir):
     print("\nFull report generation complete.")
 
 
-def main():
+def _load_completed_round(run_output_dir, name, round_num, n_evals):
+    """Reconstructs a results row from an already-completed round/algorithm's
+    history.json, if one exists with the expected number of evaluations.
+    Returns None if it needs to be (re-)run. Elapsed Time can't be recovered
+    this way (never written per-round, only inside the final CSV) -- resumed
+    rows report Time as NaN, which only affects the informational 'Avg Time'
+    stat, not Cost/BestX or anything the winner-analysis pipeline needs."""
+    history_path = os.path.join(run_output_dir, 'history.json')
+    if not os.path.exists(history_path):
+        return None
+    try:
+        with open(history_path) as f:
+            h = json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return None
+    run_history = h.get('convergence', [])
+    if len(run_history) < n_evals:
+        return None  # truncated/interrupted mid-run -- must be re-run
+    best_idx = int(np.argmin(run_history))
+    return {
+        'Algorithm': name, 'Round': round_num, 'Cost': run_history[best_idx],
+        'Time': float('nan'), 'FOM': h.get('fom', [None])[best_idx],
+        'Gamma': h.get('gamma', [None])[best_idx], 'Lp': h.get('lp', [None])[best_idx],
+        'FDFD Calls': len(run_history), 'RunDir': run_output_dir,
+        'BestX': json.dumps(h.get('x', [None])[best_idx]),
+    }
+
+
+def main(out_dir=None):
     """
     Main script to orchestrate the optimization benchmark.
+
+    Resilient to a crash partway through -- a run of this same benchmark
+    loop (single-algorithm re-run, same round-loop shape) has actually died
+    silently after ~27.5 hours with no Python traceback, consistent with an
+    external kill (OOM/system event) on a very long-lived process, not a
+    code bug; the full 11-algorithm x 100-round sweep this runs is a much
+    longer job (~5 days per grid density, per the original timing data) so
+    the same risk applies with higher stakes. Each round/algorithm's result
+    is written to the CSV immediately after it finishes, not just once at
+    the very end, and passing an existing `out_dir` (or `python
+    fdfd_benchmark_benchmark.py <existing_dir>` from the CLI) resumes from
+    whatever round/algorithm pairs are already complete on disk (recognized
+    by a full-length history.json) instead of redoing them.
     """
     # 1. Setup
-    out_dir = f"Fiber_Opt_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    resuming = out_dir is not None and os.path.isdir(out_dir)
+    if out_dir is None:
+        out_dir = f"Fiber_Opt_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     os.makedirs(out_dir, exist_ok=True)
     print(f"Output will be saved to: {os.path.abspath(out_dir)}")
+    if resuming:
+        print("Resuming: reusing any round/algorithm already completed on disk.")
 
+    csv_path = os.path.join(out_dir, "Benchmark_Detailed_Metrics.csv")
     results = []
 
     mapping = optimizers.get_optimizer_mapping()
@@ -166,6 +220,18 @@ def main():
         for alg_id in config.OPT_CFG['algorithms']:
             if alg_id in mapping:
                 name, func = mapping[alg_id]
+                round_num = r + 1
+                n_evals = config.OPT_CFG['n_evals']
+                run_dir_name = f"round_{round_num:02d}_{name.replace(' ', '_').replace('(', '').replace(')', '')}"
+                run_output_dir = os.path.abspath(os.path.join(out_dir, run_dir_name))
+
+                resumed = _load_completed_round(run_output_dir, name, round_num, n_evals) if resuming else None
+                if resumed is not None:
+                    results.append(resumed)
+                    print(f"Round {round_num} | {name.ljust(15)} | Cost: {resumed['Cost']:.4e} | (resumed from disk)")
+                    continue
+
+                os.makedirs(run_output_dir, exist_ok=True)
                 objectives.convergence_history = [] # Reset history for this run
                 objectives.fom_history = []  # Reset FOM history
                 objectives.gamma_history = []  # Reset Gamma history
@@ -173,21 +239,34 @@ def main():
                 objectives.x_history = []  # Reset design-vector history
                 start_t = time.time()
 
-                run_dir_name = f"round_{r+1:02d}_{name.replace(' ', '_').replace('(', '').replace(')', '')}"
-                run_output_dir = os.path.abspath(os.path.join(out_dir, run_dir_name))
-                os.makedirs(run_output_dir, exist_ok=True)
-
                 # Save full configuration for reproducibility
                 with open(os.path.join(run_output_dir, 'config.json'), 'w') as f:
                     json.dump(config.FULL_CFG, f, indent=4)
 
                 # Run the optimization function
-                _ = func(config.OPT_CFG['n_evals'], 42 + r)
+                try:
+                    _ = func(n_evals, 42 + r)
+                except Exception:
+                    # A round-level exception (as opposed to an external
+                    # kill, which no amount of Python-side handling can
+                    # catch) is at least catchable -- log it and keep going
+                    # instead of losing every other round/algorithm too.
+                    err_path = os.path.join(run_output_dir, 'round_error.log')
+                    with open(err_path, 'w') as f:
+                        f.write(traceback.format_exc())
+                    print(f"Round {round_num} | {name.ljust(15)} FAILED -- see {err_path}; continuing.")
+                    results.append({
+                        'Algorithm': name, 'Round': round_num, 'Cost': 1e7, 'Time': float('nan'),
+                        'FOM': 0.0, 'Gamma': 0.0, 'Lp': 0.0, 'FDFD Calls': 0,
+                        'RunDir': run_output_dir, 'BestX': json.dumps(None),
+                    })
+                    pd.DataFrame(results).to_csv(csv_path, index=False)
+                    continue
 
                 elapsed = time.time() - start_t
 
                 # --- Enforce Budget Limit on Results ---
-                limit = config.OPT_CFG['n_evals']
+                limit = n_evals
 
                 # Truncate histories to the configured limit
                 run_history = objectives.convergence_history[:limit]
@@ -226,7 +305,7 @@ def main():
 
                 results.append({
                     'Algorithm': name,
-                    'Round': r+1,
+                    'Round': round_num,
                     'Cost': score,
                     'Time': elapsed,
                     'FOM': fom_val,
@@ -237,7 +316,12 @@ def main():
                     'BestX': json.dumps(best_x_this_round),
                 })
 
-                print(f"Round {r+1} | {name.ljust(15)} | Cost: {score:.4e} | Time: {elapsed:.2f}s")
+                print(f"Round {round_num} | {name.ljust(15)} | Cost: {score:.4e} | Time: {elapsed:.2f}s")
+
+                # Written after every round/algorithm (not just once at the
+                # end) so a crash -- even an unhandled/external one -- never
+                # loses more than whatever's currently in progress.
+                pd.DataFrame(results).to_csv(csv_path, index=False)
 
     # 3. Process Final Results
     df = pd.DataFrame(results)
@@ -249,7 +333,7 @@ def main():
     # together with each round's history.json, to fully regenerate the
     # report later via fdfd_regenerate_report.py without re-running the
     # benchmark itself).
-    df.to_csv(os.path.join(out_dir, "Benchmark_Detailed_Metrics.csv"), index=False)
+    df.to_csv(csv_path, index=False)
 
     try:
         generate_full_report(df, out_dir)
@@ -269,4 +353,8 @@ def main():
     print("\nBenchmark complete.")
 
 if __name__ == "__main__":
-    main()
+    import sys
+    # Optional: `python fdfd_benchmark_benchmark.py <existing_out_dir>` resumes
+    # that run instead of starting a fresh one -- see main()'s docstring.
+    positional_args = [arg for arg in sys.argv[1:] if not arg.startswith('-')]
+    main(out_dir=positional_args[0] if positional_args else None)
