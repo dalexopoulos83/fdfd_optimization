@@ -155,19 +155,90 @@ def generate_full_report(df, out_dir):
     print("\nFull report generation complete.")
 
 
-def _current_rss_mb():
-    """Best-effort current process memory (RSS) in MB, logged alongside
-    every round/algorithm so a long run's silent death (this benchmark has
-    died before with no Python traceback at all, consistent with an
-    external OOM kill on a long-lived process) leaves a visible growth
-    trend in the same output log instead of having to guess after the
-    fact. Returns None where unavailable (e.g. Windows) rather than
-    raising -- `resource` is POSIX-only."""
+def _resource_snapshot():
+    """Best-effort resource snapshot for diagnosing the full-sweep's silent
+    deaths (external kill, no Python traceback at all, at a point that
+    keeps getting earlier as the run cycles through more distinct
+    algorithms rather than repeating one). Every field is None where
+    unavailable rather than raising -- `resource` is POSIX-only, and
+    `psutil` may not be installed everywhere -- so this degrades gracefully
+    (e.g. to RSS-only, or to nothing at all on Windows) instead of breaking
+    the run it's trying to help debug.
+
+    - rss_mb: this process's own memory footprint. Rising steadily across
+      algorithms (not just within one) would point at a leak that
+      compounds regardless of which library is running.
+    - sys_avail_mb / sys_percent: whole-machine memory pressure -- distinct
+      from rss_mb because the OOM killer's decision is about total system
+      memory, not just this process; if something else on the machine is
+      also under pressure, our own footprint alone wouldn't show that.
+    - children: live child process count. Should return to 0 between
+      algorithms (each `evaluate_batch` call closes its own Pool); a count
+      that doesn't return to 0 points at leaked/zombie multiprocessing
+      workers specifically.
+    - open_fds: open file descriptor count. Each multiprocessing.Pool
+      allocates POSIX semaphores/pipes; a steadily climbing count here is
+      the other classic symptom of imperfect Pool cleanup, and can
+      eventually contribute to memory/resource pressure on its own even
+      well below the OS's open-file limit.
+    """
+    snap = {'rss_mb': None, 'sys_avail_mb': None, 'sys_percent': None,
+            'children': None, 'open_fds': None}
     try:
         import resource
-        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # KB -> MB on Linux
+        snap['rss_mb'] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # KB -> MB on Linux
     except Exception:
-        return None
+        pass
+    try:
+        import psutil
+        p = psutil.Process()
+        snap['children'] = len(p.children(recursive=True))
+        try:
+            snap['open_fds'] = p.num_fds()  # POSIX only
+        except Exception:
+            pass
+        vm = psutil.virtual_memory()
+        snap['sys_avail_mb'] = vm.available / (1024 * 1024)
+        snap['sys_percent'] = vm.percent
+    except Exception:
+        pass
+    return snap
+
+
+def _format_snapshot(snap, prefix=" | "):
+    parts = []
+    if snap['rss_mb'] is not None:
+        parts.append(f"RSS: {snap['rss_mb']:.0f}MB")
+    if snap['sys_avail_mb'] is not None:
+        parts.append(f"SysAvail: {snap['sys_avail_mb']:.0f}MB ({100 - snap['sys_percent']:.0f}% free)")
+    if snap['children'] is not None:
+        parts.append(f"Children: {snap['children']}")
+    if snap['open_fds'] is not None:
+        parts.append(f"FDs: {snap['open_fds']}")
+    return (prefix + " | ".join(parts)) if parts else ""
+
+
+def _start_heartbeat(label, interval_s=60):
+    """Background daemon thread that logs a resource snapshot every
+    interval_s seconds while a potentially-long optimizer call is in
+    flight (several algorithms here run 500-900+ seconds). Without this,
+    a death mid-algorithm -- as opposed to cleanly between two algorithms,
+    which is what we've seen so far -- would leave a multi-minute blind
+    spot with no information in it at all. Returns a threading.Event;
+    set() it once the call returns to stop the thread (always do this in
+    a finally so it stops even if the call raises)."""
+    import threading
+    stop_event = threading.Event()
+
+    def _loop():
+        tick = 0
+        while not stop_event.wait(interval_s):
+            tick += 1
+            print(f"  [heartbeat] {label} still running ({tick * interval_s}s)"
+                  f"{_format_snapshot(_resource_snapshot())}", flush=True)
+
+    threading.Thread(target=_loop, daemon=True).start()
+    return stop_event
 
 
 def _load_completed_round(run_output_dir, name, round_num, n_evals):
@@ -253,12 +324,14 @@ def main(out_dir=None):
                 objectives.lp_history = []  # Reset Lp history
                 objectives.x_history = []  # Reset design-vector history
                 start_t = time.time()
+                snap_before = _resource_snapshot()
 
                 # Save full configuration for reproducibility
                 with open(os.path.join(run_output_dir, 'config.json'), 'w') as f:
                     json.dump(config.FULL_CFG, f, indent=4)
 
                 # Run the optimization function
+                heartbeat_stop = _start_heartbeat(f"Round {round_num} | {name}")
                 try:
                     _ = func(n_evals, 42 + r)
                 except Exception:
@@ -269,7 +342,8 @@ def main(out_dir=None):
                     err_path = os.path.join(run_output_dir, 'round_error.log')
                     with open(err_path, 'w') as f:
                         f.write(traceback.format_exc())
-                    print(f"Round {round_num} | {name.ljust(15)} FAILED -- see {err_path}; continuing.")
+                    print(f"Round {round_num} | {name.ljust(15)} FAILED -- see {err_path}; continuing."
+                          f"{_format_snapshot(_resource_snapshot())}")
                     results.append({
                         'Algorithm': name, 'Round': round_num, 'Cost': 1e7, 'Time': float('nan'),
                         'FOM': 0.0, 'Gamma': 0.0, 'Lp': 0.0, 'FDFD Calls': 0,
@@ -277,6 +351,15 @@ def main(out_dir=None):
                     })
                     pd.DataFrame(results).to_csv(csv_path, index=False)
                     continue
+                finally:
+                    # Always stop the heartbeat thread, whether func()
+                    # returned normally, raised (caught above), or -- this
+                    # is the case we can't actually catch -- the process
+                    # gets killed externally mid-call, in which case this
+                    # finally never runs anyway and the heartbeat thread
+                    # dies with the process, which is fine: it's a daemon
+                    # thread with nothing left to clean up.
+                    heartbeat_stop.set()
 
                 elapsed = time.time() - start_t
 
@@ -331,9 +414,12 @@ def main(out_dir=None):
                     'BestX': json.dumps(best_x_this_round),
                 })
 
-                rss_mb = _current_rss_mb()
-                rss_str = f" | RSS: {rss_mb:.0f}MB" if rss_mb is not None else ""
-                print(f"Round {round_num} | {name.ljust(15)} | Cost: {score:.4e} | Time: {elapsed:.2f}s{rss_str}")
+                snap_after = _resource_snapshot()
+                delta_str = ""
+                if snap_before['rss_mb'] is not None and snap_after['rss_mb'] is not None:
+                    delta_str = f" | dRSS: {snap_after['rss_mb'] - snap_before['rss_mb']:+.0f}MB"
+                print(f"Round {round_num} | {name.ljust(15)} | Cost: {score:.4e} | Time: {elapsed:.2f}s"
+                      f"{_format_snapshot(snap_after)}{delta_str}")
 
                 # Written after every round/algorithm (not just once at the
                 # end) so a crash -- even an unhandled/external one -- never
