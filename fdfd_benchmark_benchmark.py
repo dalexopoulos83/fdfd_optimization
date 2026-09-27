@@ -1,4 +1,5 @@
 import os
+import sys
 import time
 import traceback
 import pandas as pd
@@ -241,6 +242,34 @@ def _start_heartbeat(label, interval_s=60):
     return stop_event
 
 
+def _restart_process(out_dir):
+    """Replaces the current process image with a fresh interpreter invocation
+    of this same script (POSIX `exec`), resuming into `out_dir`.
+
+    Diagnosed directly from a real run's per-algorithm RSS log: memory never
+    drops between algorithms, and specific libraries (scikit-optimize/
+    Bayesian-GP, scipy's shgo, scipy's differential_evolution, PyGAD) each
+    permanently add several GB while others (CMA-ES, PySwarms/PSO, scipy's
+    dual_annealing) add none -- none of these call into our own
+    multiprocessing.Pool code, so this isn't a Pool-cleanup bug to fix; it's
+    those libraries (or the C allocator underneath them) never returning
+    that memory to the OS for the lifetime of the process. Restarting the
+    whole process is the reliable fix regardless of *why* any given library
+    holds onto memory: `exec` unconditionally hands everything back to the
+    OS, and existing resume support (see _load_completed_round) picks up
+    at the very next round/algorithm as if nothing happened. This is a
+    no-op (returns normally) on non-POSIX platforms.
+    """
+    if not sys.platform.startswith(("linux", "darwin")):
+        # Windows *has* os.execv, but it's a spawn+exit emulation, not a
+        # true in-place replace -- unreliable here and irrelevant anyway,
+        # since the actual multi-day runs are POSIX. No-op instead.
+        return
+    print(f"Restarting process to release memory back to the OS before the next algorithm...",
+          flush=True)
+    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), out_dir])
+
+
 def _load_completed_round(run_output_dir, name, round_num, n_evals):
     """Reconstructs a results row from an already-completed round/algorithm's
     history.json, if one exists with the expected number of evaluations.
@@ -350,6 +379,7 @@ def main(out_dir=None):
                         'RunDir': run_output_dir, 'BestX': json.dumps(None),
                     })
                     pd.DataFrame(results).to_csv(csv_path, index=False)
+                    _restart_process(out_dir)
                     continue
                 finally:
                     # Always stop the heartbeat thread, whether func()
@@ -425,6 +455,13 @@ def main(out_dir=None):
                 # end) so a crash -- even an unhandled/external one -- never
                 # loses more than whatever's currently in progress.
                 pd.DataFrame(results).to_csv(csv_path, index=False)
+
+                # Restart before the next algorithm: several optimizer
+                # libraries (see _restart_process's docstring) permanently
+                # retain multiple GB each that this process would otherwise
+                # carry for the rest of a multi-day sweep. On Windows this
+                # is a no-op and the loop just continues in-process.
+                _restart_process(out_dir)
 
     # 3. Process Final Results
     df = pd.DataFrame(results)
