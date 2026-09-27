@@ -12,8 +12,17 @@ def run_ga(n, s):
     ga_params = config.OPT_CFG.get('params', {}).get('ga_options', {'sol_per_pop': 20})
     sol_per_pop = ga_params.get('sol_per_pop', 20)
     
-    # Manually create the initial population to avoid PyGAD errors
-    initial_pop = np.random.uniform(low=0.0, high=1.0, size=(sol_per_pop, num_params))
+    # Manually create the initial population to avoid PyGAD errors. Uses a
+    # seeded local Generator (not the numpy *global* RNG) so this is
+    # reproducible per-round like the rest of GA (already seeded via
+    # random_seed=s below) instead of depending on whatever global RNG
+    # state happened to exist beforehand -- previously this drew from
+    # np.random.uniform directly, which made GA's initial population (only
+    # that part; crossover/mutation were already properly seeded) the one
+    # piece of GA's result that wasn't actually reproducible from the round
+    # seed alone.
+    rng = np.random.default_rng(s)
+    initial_pop = rng.uniform(low=0.0, high=1.0, size=(sol_per_pop, num_params))
     
     # Use budget 'n' for generations. Initial population (20) will be extra.
     num_generations = max(1, int(n / sol_per_pop))
@@ -125,14 +134,34 @@ def run_pso(n, s):
     dim = len(config.PARAM_NAMES)
     n_particles = config.OPT_CFG['pso_options']['n_particles']
 
-    optimizer = ps.single.GlobalBestPSO(
-        n_particles=n_particles, dimensions=dim,
-        options=config.OPT_CFG['pso_options'],
-        bounds=(np.zeros(dim), np.ones(dim)))
-
-    cost, _ = optimizer.optimize(
-        lambda X: np.array([objectives.objective_core_logic(x) for x in X]),
-        iters=max(1, n // n_particles), verbose=False)
+    # PySwarms has no isolated-RNG/seed option anywhere in its API (checked
+    # its source directly: the initial swarm/velocity generation -- done
+    # eagerly inside GlobalBestPSO.__init__ via self.reset(), *before*
+    # optimize() is ever called -- and every iteration's cognitive/social
+    # velocity update both draw straight from the numpy *global* RNG via
+    # np.random.uniform/random_sample). `s` was previously accepted by this
+    # function and never used at all, so PSO's entire trajectory was
+    # undetermined by the round seed. Seeding the global state is the only
+    # way to make it reproducible per-round like every other algorithm
+    # here -- and it must happen *before construction*, not just before
+    # optimize(): seeding only around the optimize() call (an earlier
+    # version of this fix) left the initial swarm itself unseeded and
+    # results still weren't reproducible. Saving/restoring the state around
+    # both keeps this fully self-contained regardless of whether the caller
+    # isolates algorithms into separate processes (as this benchmark now
+    # does) or not.
+    prev_state = np.random.get_state()
+    try:
+        np.random.seed(s)
+        optimizer = ps.single.GlobalBestPSO(
+            n_particles=n_particles, dimensions=dim,
+            options=config.OPT_CFG['pso_options'],
+            bounds=(np.zeros(dim), np.ones(dim)))
+        cost, _ = optimizer.optimize(
+            lambda X: np.array([objectives.objective_core_logic(x) for x in X]),
+            iters=max(1, n // n_particles), verbose=False)
+    finally:
+        np.random.set_state(prev_state)
     return cost
 
 def run_cmaes(n, s):
