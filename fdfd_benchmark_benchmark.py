@@ -155,6 +155,21 @@ def generate_full_report(df, out_dir):
     print("\nFull report generation complete.")
 
 
+def _current_rss_mb():
+    """Best-effort current process memory (RSS) in MB, logged alongside
+    every round/algorithm so a long run's silent death (this benchmark has
+    died before with no Python traceback at all, consistent with an
+    external OOM kill on a long-lived process) leaves a visible growth
+    trend in the same output log instead of having to guess after the
+    fact. Returns None where unavailable (e.g. Windows) rather than
+    raising -- `resource` is POSIX-only."""
+    try:
+        import resource
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # KB -> MB on Linux
+    except Exception:
+        return None
+
+
 def _load_completed_round(run_output_dir, name, round_num, n_evals):
     """Reconstructs a results row from an already-completed round/algorithm's
     history.json, if one exists with the expected number of evaluations.
@@ -316,7 +331,9 @@ def main(out_dir=None):
                     'BestX': json.dumps(best_x_this_round),
                 })
 
-                print(f"Round {round_num} | {name.ljust(15)} | Cost: {score:.4e} | Time: {elapsed:.2f}s")
+                rss_mb = _current_rss_mb()
+                rss_str = f" | RSS: {rss_mb:.0f}MB" if rss_mb is not None else ""
+                print(f"Round {round_num} | {name.ljust(15)} | Cost: {score:.4e} | Time: {elapsed:.2f}s{rss_str}")
 
                 # Written after every round/algorithm (not just once at the
                 # end) so a crash -- even an unhandled/external one -- never
