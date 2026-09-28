@@ -45,13 +45,37 @@ def run_basinhopping(n, s):
     bh_params = config.OPT_CFG.get('params', {}).get('basinhopping', {})
     niter_pct = bh_params.get('niter_pct', 0.2)
     n_hops = max(1, int(n * niter_pct))
-    
-    # Critical Fix: Pass bounds to the local minimizer. 
-    # Without this, the local search explores outside [0,1], hits the 1e6 penalty, 
+    dim = len(config.PARAM_NAMES)
+
+    # Critical Fix: Pass bounds to the local minimizer.
+    # Without this, the local search explores outside [0,1], hits the 1e6 penalty,
     # sees a flat gradient, and terminates immediately, wasting the hop.
-    minimizer_kwargs = {"method": "L-BFGS-B", "bounds": config.NORM_BOUNDS}
-    
-    res = basinhopping(objectives.objective_core_logic, [0.5]*len(config.PARAM_NAMES), niter=n_hops, 
+    #
+    # Local minimizer is Nelder-Mead, not L-BFGS-B (as this used to be).
+    # L-BFGS-B has no jac here, so every gradient step is a finite-difference
+    # estimate -- and the FDFD objective is numerically noisy (mesh
+    # discretization, eigensolver tolerance), which can make its line search
+    # fail to satisfy the Wolfe conditions and never complete a single outer
+    # iteration. Verified directly: with maxfun=maxiter=7, one such call
+    # still ran 140 actual evaluations at nit=0 -- scipy's L-BFGS-B does not
+    # enforce maxfun/maxiter as a hard cap within a stuck line search. This
+    # is what produced an 82-minute single hop (vs this same algorithm's own
+    # ~600s in every other round) and the memory growth that killed the
+    # process mid-call, since process restarts only happen *between*
+    # algorithms, not inside one. Nelder-Mead is gradient-free (sidesteps
+    # the noisy-gradient pathology entirely) and was verified to respect
+    # maxfev exactly (20 requested, 20 actual, still made real progress).
+    # dim+1 is the minimum needed to form its initial simplex; n // n_hops
+    # spreads the round's nominal budget evenly across hops, keeping the
+    # total local-search budget in the same ballpark as `n` itself
+    # (comparable to, e.g., GA's own ~1.3x overshoot) instead of unbounded.
+    local_maxfun = max(dim + 1, n // n_hops)
+    minimizer_kwargs = {
+        "method": "Nelder-Mead", "bounds": config.NORM_BOUNDS,
+        "options": {"maxfev": local_maxfun, "maxiter": local_maxfun},
+    }
+
+    res = basinhopping(objectives.objective_core_logic, [0.5]*len(config.PARAM_NAMES), niter=n_hops,
                        T=bh_params.get('T', 0.5),
                        stepsize=bh_params.get('stepsize', 0.2), seed=s,
                        minimizer_kwargs=minimizer_kwargs)
