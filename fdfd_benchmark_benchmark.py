@@ -1,6 +1,8 @@
 import os
 import sys
 import time
+import signal
+import subprocess
 import traceback
 import pandas as pd
 import numpy as np
@@ -156,43 +158,49 @@ def generate_full_report(df, out_dir):
     print("\nFull report generation complete.")
 
 
-def _resource_snapshot():
+def _resource_snapshot(pid=None):
     """Best-effort resource snapshot for diagnosing the full-sweep's silent
-    deaths (external kill, no Python traceback at all, at a point that
-    keeps getting earlier as the run cycles through more distinct
-    algorithms rather than repeating one). Every field is None where
-    unavailable rather than raising -- `resource` is POSIX-only, and
+    deaths (external kill, no Python traceback at all). Every field is None
+    where unavailable rather than raising -- `resource` is POSIX-only and
+    only applies to the calling process (so only used for `pid=None`), and
     `psutil` may not be installed everywhere -- so this degrades gracefully
-    (e.g. to RSS-only, or to nothing at all on Windows) instead of breaking
-    the run it's trying to help debug.
+    instead of breaking the run it's trying to help debug.
 
-    - rss_mb: this process's own memory footprint. Rising steadily across
-      algorithms (not just within one) would point at a leak that
-      compounds regardless of which library is running.
+    Each round now runs in its own child process (see _run_one_round/main)
+    instead of doing the optimizer call in this supervisor process, so
+    `pid` should normally be that child's pid: its RSS is what actually
+    matters for OOM risk, and -- unlike a self-exec'd process reusing this
+    supervisor's own PID -- a genuinely distinct pid is unambiguous, live
+    memory, not a lifetime-of-the-PID high-water mark. `pid=None` (the
+    supervisor's own usage) is only informational now; it should stay flat
+    across rounds since no per-round work happens in this process anymore.
+
+    - rss_mb: the target process's memory footprint.
     - sys_avail_mb / sys_percent: whole-machine memory pressure -- distinct
       from rss_mb because the OOM killer's decision is about total system
-      memory, not just this process; if something else on the machine is
-      also under pressure, our own footprint alone wouldn't show that.
-    - children: live child process count. Should return to 0 between
-      algorithms (each `evaluate_batch` call closes its own Pool); a count
-      that doesn't return to 0 points at leaked/zombie multiprocessing
-      workers specifically.
-    - open_fds: open file descriptor count. Each multiprocessing.Pool
-      allocates POSIX semaphores/pipes; a steadily climbing count here is
-      the other classic symptom of imperfect Pool cleanup, and can
-      eventually contribute to memory/resource pressure on its own even
-      well below the OS's open-file limit.
+      memory, not just one process; if something else on the machine is
+      also under pressure, rss_mb alone wouldn't show that.
+    - children: live child process count of the target. Each
+      `evaluate_batch` call closes its own Pool, so this should return to 0
+      once a round's optimizer call finishes; a count that doesn't points
+      at leaked/zombie multiprocessing workers specifically.
+    - open_fds: open file descriptor count of the target. Each
+      multiprocessing.Pool allocates POSIX semaphores/pipes; a steadily
+      climbing count here is the other classic symptom of imperfect Pool
+      cleanup.
     """
     snap = {'rss_mb': None, 'sys_avail_mb': None, 'sys_percent': None,
             'children': None, 'open_fds': None}
-    try:
-        import resource
-        snap['rss_mb'] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # KB -> MB on Linux
-    except Exception:
-        pass
+    if pid is None:
+        try:
+            import resource
+            snap['rss_mb'] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # KB -> MB on Linux
+        except Exception:
+            pass
     try:
         import psutil
-        p = psutil.Process()
+        p = psutil.Process(pid) if pid is not None else psutil.Process()
+        snap['rss_mb'] = p.memory_info().rss / (1024 * 1024)
         snap['children'] = len(p.children(recursive=True))
         try:
             snap['open_fds'] = p.num_fds()  # POSIX only
@@ -219,15 +227,14 @@ def _format_snapshot(snap, prefix=" | "):
     return (prefix + " | ".join(parts)) if parts else ""
 
 
-def _start_heartbeat(label, interval_s=60):
+def _start_heartbeat(label, pid=None, interval_s=60):
     """Background daemon thread that logs a resource snapshot every
-    interval_s seconds while a potentially-long optimizer call is in
-    flight (several algorithms here run 500-900+ seconds). Without this,
-    a death mid-algorithm -- as opposed to cleanly between two algorithms,
-    which is what we've seen so far -- would leave a multi-minute blind
-    spot with no information in it at all. Returns a threading.Event;
-    set() it once the call returns to stop the thread (always do this in
-    a finally so it stops even if the call raises)."""
+    interval_s seconds while a round's subprocess is in flight (several
+    algorithms here run 500-900+ seconds). Without this, a death mid-round
+    would leave a multi-minute blind spot with no information in it at all.
+    Returns a threading.Event; set() it once the call returns to stop the
+    thread (always do this in a finally so it stops even if the call
+    raises)."""
     import threading
     stop_event = threading.Event()
 
@@ -236,47 +243,27 @@ def _start_heartbeat(label, interval_s=60):
         while not stop_event.wait(interval_s):
             tick += 1
             print(f"  [heartbeat] {label} still running ({tick * interval_s}s)"
-                  f"{_format_snapshot(_resource_snapshot())}", flush=True)
+                  f"{_format_snapshot(_resource_snapshot(pid))}", flush=True)
 
     threading.Thread(target=_loop, daemon=True).start()
     return stop_event
 
 
-def _restart_process(out_dir):
-    """Replaces the current process image with a fresh interpreter invocation
-    of this same script (POSIX `exec`), resuming into `out_dir`.
-
-    Diagnosed directly from a real run's per-algorithm RSS log: memory never
-    drops between algorithms, and specific libraries (scikit-optimize/
-    Bayesian-GP, scipy's shgo, scipy's differential_evolution, PyGAD) each
-    permanently add several GB while others (CMA-ES, PySwarms/PSO, scipy's
-    dual_annealing) add none -- none of these call into our own
-    multiprocessing.Pool code, so this isn't a Pool-cleanup bug to fix; it's
-    those libraries (or the C allocator underneath them) never returning
-    that memory to the OS for the lifetime of the process. Restarting the
-    whole process is the reliable fix regardless of *why* any given library
-    holds onto memory: `exec` unconditionally hands everything back to the
-    OS, and existing resume support (see _load_completed_round) picks up
-    at the very next round/algorithm as if nothing happened. This is a
-    no-op (returns normally) on non-POSIX platforms.
-    """
-    if not sys.platform.startswith(("linux", "darwin")):
-        # Windows *has* os.execv, but it's a spawn+exit emulation, not a
-        # true in-place replace -- unreliable here and irrelevant anyway,
-        # since the actual multi-day runs are POSIX. No-op instead.
-        return
-    print(f"Restarting process to release memory back to the OS before the next algorithm...",
-          flush=True)
-    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), out_dir])
-
-
 def _load_completed_round(run_output_dir, name, round_num, n_evals):
     """Reconstructs a results row from an already-completed round/algorithm's
     history.json, if one exists with the expected number of evaluations.
-    Returns None if it needs to be (re-)run. Elapsed Time can't be recovered
-    this way (never written per-round, only inside the final CSV) -- resumed
-    rows report Time as NaN, which only affects the informational 'Avg Time'
-    stat, not Cost/BestX or anything the winner-analysis pipeline needs."""
+    Returns None if it needs to be (re-)run.
+
+    This is now the single source of truth for turning a finished round's
+    history.json into a results row -- both for a round that just finished
+    in its own subprocess (see _run_one_round/main) and for one resumed from
+    a previous, separately-launched invocation of this script.
+
+    Elapsed Time is read from history.json's 'elapsed' key when present
+    (written by _run_one_round); older history.json files from before that
+    key existed fall back to NaN, which only affects the informational 'Avg
+    Time' stat, not Cost/BestX or anything the winner-analysis pipeline
+    needs."""
     history_path = os.path.join(run_output_dir, 'history.json')
     if not os.path.exists(history_path):
         return None
@@ -291,29 +278,102 @@ def _load_completed_round(run_output_dir, name, round_num, n_evals):
     best_idx = int(np.argmin(run_history))
     return {
         'Algorithm': name, 'Round': round_num, 'Cost': run_history[best_idx],
-        'Time': float('nan'), 'FOM': h.get('fom', [None])[best_idx],
+        'Time': h.get('elapsed', float('nan')), 'FOM': h.get('fom', [None])[best_idx],
         'Gamma': h.get('gamma', [None])[best_idx], 'Lp': h.get('lp', [None])[best_idx],
         'FDFD Calls': len(run_history), 'RunDir': run_output_dir,
         'BestX': json.dumps(h.get('x', [None])[best_idx]),
     }
 
 
+def _run_one_round(alg_id, n_evals, seed, run_output_dir):
+    """
+    Runs exactly one (algorithm, round) pair to completion and writes its
+    history.json -- the entire unit of work a --run-round child process
+    performs (see main()'s docstring for why this now runs in its own
+    process rather than inline in the supervisor).
+    """
+    mapping = optimizers.get_optimizer_mapping()
+    name, func = mapping[alg_id]
+
+    objectives.convergence_history = []
+    objectives.fom_history = []
+    objectives.gamma_history = []
+    objectives.lp_history = []
+    objectives.x_history = []
+
+    start_t = time.time()
+    _ = func(n_evals, seed)
+    elapsed = time.time() - start_t
+
+    # --- Enforce Budget Limit on Results ---
+    limit = n_evals
+    run_history = objectives.convergence_history[:limit]
+    run_fom = objectives.fom_history[:limit]
+    run_gamma = objectives.gamma_history[:limit]
+    run_lp = objectives.lp_history[:limit]
+    run_x = objectives.x_history[:limit]
+
+    # Scale time linearly if overrun occurred (for fair comparison)
+    actual_evals = len(objectives.convergence_history)
+    if actual_evals > limit:
+        elapsed = elapsed * (limit / actual_evals)
+
+    # Save histories for this specific run, including the full design-vector
+    # trace (needed to regenerate the full report -- e.g. the winner's field
+    # plots -- without re-running the optimization) and the elapsed time (so
+    # _load_completed_round can report real timing, not just NaN, whether
+    # this round is picked up moments later by main() or resumed from a
+    # separate invocation entirely).
+    with open(os.path.join(run_output_dir, 'history.json'), 'w') as f:
+        json.dump({'convergence': run_history, 'fom': run_fom, 'gamma': run_gamma,
+                   'lp': run_lp, 'x': run_x, 'elapsed': elapsed}, f, indent=4)
+
+
+def _run_round_worker(alg_id, n_evals, seed, run_output_dir):
+    """
+    Entry point for a `--run-round` child process (see main()). Runs
+    _run_one_round and translates any exception into a round_error.log next
+    to this round's history.json plus a non-zero exit code, so the
+    supervisor can tell "this round's code raised" (error log present) apart
+    from "this round's process was killed externally, e.g. OOM" (no error
+    log, non-zero/negative return code) without needing to parse anything
+    from stdout/stderr.
+    """
+    try:
+        _run_one_round(alg_id, n_evals, seed, run_output_dir)
+    except Exception:
+        err_path = os.path.join(run_output_dir, 'round_error.log')
+        with open(err_path, 'w') as f:
+            f.write(traceback.format_exc())
+        print(f"Round subprocess FAILED -- see {err_path}")
+        sys.exit(1)
+
+
 def main(out_dir=None):
     """
     Main script to orchestrate the optimization benchmark.
 
-    Resilient to a crash partway through -- a run of this same benchmark
-    loop (single-algorithm re-run, same round-loop shape) has actually died
-    silently after ~27.5 hours with no Python traceback, consistent with an
-    external kill (OOM/system event) on a very long-lived process, not a
-    code bug; the full 11-algorithm x 100-round sweep this runs is a much
-    longer job (~5 days per grid density, per the original timing data) so
-    the same risk applies with higher stakes. Each round/algorithm's result
-    is written to the CSV immediately after it finishes, not just once at
-    the very end, and passing an existing `out_dir` (or `python
-    fdfd_benchmark_benchmark.py <existing_dir>` from the CLI) resumes from
-    whatever round/algorithm pairs are already complete on disk (recognized
-    by a full-length history.json) instead of redoing them.
+    Resilient to a crash partway through -- an earlier version of this loop
+    ran every round's optimizer call directly in this supervisor process and
+    died silently (no Python traceback, consistent with an external OOM
+    kill) after accumulating memory across rounds: several optimizer
+    libraries (scikit-optimize/Bayesian-GP, scipy's shgo and
+    differential_evolution, PyGAD) were each found to permanently retain
+    multiple GB per round that a same-process loop would carry for the rest
+    of a multi-day, 11-algorithm x 100-round sweep. Each (algorithm, round)
+    pair now runs in its own freshly-spawned child process (_run_round_worker,
+    launched via `--run-round` below) instead -- the OS reclaims that
+    process's memory unconditionally on exit, with no dependence on any
+    library ever actually freeing what it allocated. A child killed
+    externally (e.g. by the OOM killer) is visible directly as a negative
+    return code (POSIX: -signal number) instead of a silent hang.
+
+    Each round/algorithm's result is written to the CSV immediately after it
+    finishes, not just once at the very end, and passing an existing
+    `out_dir` (or `python fdfd_benchmark_benchmark.py <existing_dir>` from
+    the CLI) resumes from whatever round/algorithm pairs are already
+    complete on disk (recognized by a full-length history.json) instead of
+    redoing them.
     """
     # 1. Setup
     resuming = out_dir is not None and os.path.isdir(out_dir)
@@ -334,9 +394,10 @@ def main(out_dir=None):
     for r in range(config.OPT_CFG['n_rounds']):
         for alg_id in config.OPT_CFG['algorithms']:
             if alg_id in mapping:
-                name, func = mapping[alg_id]
+                name, _func = mapping[alg_id]
                 round_num = r + 1
                 n_evals = config.OPT_CFG['n_evals']
+                seed = 42 + r
                 run_dir_name = f"round_{round_num:02d}_{name.replace(' ', '_').replace('(', '').replace(')', '')}"
                 run_output_dir = os.path.abspath(os.path.join(out_dir, run_dir_name))
 
@@ -347,121 +408,62 @@ def main(out_dir=None):
                     continue
 
                 os.makedirs(run_output_dir, exist_ok=True)
-                objectives.convergence_history = [] # Reset history for this run
-                objectives.fom_history = []  # Reset FOM history
-                objectives.gamma_history = []  # Reset Gamma history
-                objectives.lp_history = []  # Reset Lp history
-                objectives.x_history = []  # Reset design-vector history
-                start_t = time.time()
-                snap_before = _resource_snapshot()
 
                 # Save full configuration for reproducibility
                 with open(os.path.join(run_output_dir, 'config.json'), 'w') as f:
                     json.dump(config.FULL_CFG, f, indent=4)
 
-                # Run the optimization function
-                heartbeat_stop = _start_heartbeat(f"Round {round_num} | {name}")
+                cmd = [sys.executable, os.path.abspath(__file__),
+                       '--run-round', alg_id, str(n_evals), str(seed), run_output_dir]
+                proc = subprocess.Popen(cmd)
+                heartbeat_stop = _start_heartbeat(f"Round {round_num} | {name}", pid=proc.pid)
                 try:
-                    _ = func(n_evals, 42 + r)
-                except Exception:
-                    # A round-level exception (as opposed to an external
-                    # kill, which no amount of Python-side handling can
-                    # catch) is at least catchable -- log it and keep going
-                    # instead of losing every other round/algorithm too.
+                    returncode = proc.wait()
+                finally:
+                    heartbeat_stop.set()
+
+                if returncode != 0:
+                    if returncode < 0:
+                        try:
+                            sig_desc = f"signal {-returncode} ({signal.Signals(-returncode).name})"
+                        except ValueError:
+                            sig_desc = f"signal {-returncode}"
+                        reason = f"killed by {sig_desc}" + (" -- likely OOM" if -returncode == getattr(signal, 'SIGKILL', None) else "")
+                    else:
+                        reason = f"exit code {returncode}"
                     err_path = os.path.join(run_output_dir, 'round_error.log')
-                    with open(err_path, 'w') as f:
-                        f.write(traceback.format_exc())
-                    print(f"Round {round_num} | {name.ljust(15)} FAILED -- see {err_path}; continuing."
-                          f"{_format_snapshot(_resource_snapshot())}")
+                    note = f"see {err_path}" if os.path.exists(err_path) else "no round_error.log -- killed externally"
+                    print(f"Round {round_num} | {name.ljust(15)} FAILED ({reason}) -- {note}; continuing.")
                     results.append({
                         'Algorithm': name, 'Round': round_num, 'Cost': 1e7, 'Time': float('nan'),
                         'FOM': 0.0, 'Gamma': 0.0, 'Lp': 0.0, 'FDFD Calls': 0,
                         'RunDir': run_output_dir, 'BestX': json.dumps(None),
                     })
                     pd.DataFrame(results).to_csv(csv_path, index=False)
-                    _restart_process(out_dir)
                     continue
-                finally:
-                    # Always stop the heartbeat thread, whether func()
-                    # returned normally, raised (caught above), or -- this
-                    # is the case we can't actually catch -- the process
-                    # gets killed externally mid-call, in which case this
-                    # finally never runs anyway and the heartbeat thread
-                    # dies with the process, which is fine: it's a daemon
-                    # thread with nothing left to clean up.
-                    heartbeat_stop.set()
 
-                elapsed = time.time() - start_t
+                loaded = _load_completed_round(run_output_dir, name, round_num, n_evals)
+                if loaded is None:
+                    # Subprocess exited 0 but didn't leave a usable
+                    # history.json -- treat it the same as any other failure
+                    # rather than crashing the whole sweep over one round.
+                    print(f"Round {round_num} | {name.ljust(15)} FAILED (no usable history.json despite exit 0); continuing.")
+                    results.append({
+                        'Algorithm': name, 'Round': round_num, 'Cost': 1e7, 'Time': float('nan'),
+                        'FOM': 0.0, 'Gamma': 0.0, 'Lp': 0.0, 'FDFD Calls': 0,
+                        'RunDir': run_output_dir, 'BestX': json.dumps(None),
+                    })
+                    pd.DataFrame(results).to_csv(csv_path, index=False)
+                    continue
 
-                # --- Enforce Budget Limit on Results ---
-                limit = n_evals
-
-                # Truncate histories to the configured limit
-                run_history = objectives.convergence_history[:limit]
-                run_fom = objectives.fom_history[:limit]
-                run_gamma = objectives.gamma_history[:limit]
-                run_lp = objectives.lp_history[:limit]
-                run_x = objectives.x_history[:limit]
-
-                # Calculate metrics based ONLY on limited history
-                if run_history:
-                    best_idx = np.argmin(run_history)
-                    score = run_history[best_idx]
-                    fom_val = run_fom[best_idx]
-                    gamma_val = run_gamma[best_idx]
-                    lp_val = run_lp[best_idx]
-                    best_x_this_round = run_x[best_idx]
-                else:
-                    score = 1e7
-                    fom_val = 0.0
-                    gamma_val = 0.0
-                    lp_val = 0.0
-                    best_x_this_round = None
-
-                # Save histories for this specific run, including the full
-                # design-vector trace (needed to regenerate the full report
-                # -- e.g. the winner's field plots -- without re-running the
-                # optimization).
-                with open(os.path.join(run_output_dir, 'history.json'), 'w') as f:
-                    json.dump({'convergence': run_history, 'fom': run_fom, 'gamma': run_gamma,
-                               'lp': run_lp, 'x': run_x}, f, indent=4)
-
-                # Scale time linearly if overrun occurred (for fair comparison)
-                actual_evals = len(objectives.convergence_history)
-                if actual_evals > limit:
-                    elapsed = elapsed * (limit / actual_evals)
-
-                results.append({
-                    'Algorithm': name,
-                    'Round': round_num,
-                    'Cost': score,
-                    'Time': elapsed,
-                    'FOM': fom_val,
-                    'Gamma': gamma_val,
-                    'Lp': lp_val,
-                    'FDFD Calls': actual_evals,
-                    'RunDir': run_output_dir,
-                    'BestX': json.dumps(best_x_this_round),
-                })
-
-                snap_after = _resource_snapshot()
-                delta_str = ""
-                if snap_before['rss_mb'] is not None and snap_after['rss_mb'] is not None:
-                    delta_str = f" | dRSS: {snap_after['rss_mb'] - snap_before['rss_mb']:+.0f}MB"
-                print(f"Round {round_num} | {name.ljust(15)} | Cost: {score:.4e} | Time: {elapsed:.2f}s"
-                      f"{_format_snapshot(snap_after)}{delta_str}")
+                results.append(loaded)
+                print(f"Round {round_num} | {name.ljust(15)} | Cost: {loaded['Cost']:.4e} | Time: {loaded['Time']:.2f}s"
+                      f"{_format_snapshot(_resource_snapshot())}")
 
                 # Written after every round/algorithm (not just once at the
                 # end) so a crash -- even an unhandled/external one -- never
                 # loses more than whatever's currently in progress.
                 pd.DataFrame(results).to_csv(csv_path, index=False)
-
-                # Restart before the next algorithm: several optimizer
-                # libraries (see _restart_process's docstring) permanently
-                # retain multiple GB each that this process would otherwise
-                # carry for the rest of a multi-day sweep. On Windows this
-                # is a no-op and the loop just continues in-process.
-                _restart_process(out_dir)
 
     # 3. Process Final Results
     df = pd.DataFrame(results)
@@ -493,8 +495,16 @@ def main(out_dir=None):
     print("\nBenchmark complete.")
 
 if __name__ == "__main__":
-    import sys
-    # Optional: `python fdfd_benchmark_benchmark.py <existing_out_dir>` resumes
-    # that run instead of starting a fresh one -- see main()'s docstring.
-    positional_args = [arg for arg in sys.argv[1:] if not arg.startswith('-')]
-    main(out_dir=positional_args[0] if positional_args else None)
+    if len(sys.argv) > 1 and sys.argv[1] == '--run-round':
+        # Internal: `python fdfd_benchmark_benchmark.py --run-round <alg_id>
+        # <n_evals> <seed> <run_output_dir>` -- how main() spawns each
+        # (algorithm, round) pair as its own child process. Not meant to be
+        # invoked by hand.
+        _, alg_id, n_evals_s, seed_s, run_output_dir = sys.argv[1:6]
+        _run_round_worker(alg_id, int(n_evals_s), int(seed_s), run_output_dir)
+    else:
+        # Optional: `python fdfd_benchmark_benchmark.py <existing_out_dir>`
+        # resumes that run instead of starting a fresh one -- see main()'s
+        # docstring.
+        positional_args = [arg for arg in sys.argv[1:] if not arg.startswith('-')]
+        main(out_dir=positional_args[0] if positional_args else None)
