@@ -61,7 +61,8 @@ def get_solver_instance(x_norm, wavelength=None):
                  calldicts=f_dict, xmin=-Lx/2, ymin=-Ly/2,
                  omega=2*np.pi*config.C0/wl, nmodes=config.SIM_CFG.get('nmodes', 3), ntarget=nt,
                  dPML=config.SIM_CFG.get('dPML', 5), order=config.SIM_CFG.get('order', 2),
-                 R0=config.SIM_CFG.get('R0', 1e-17), sigma_max=config.SIM_CFG.get('sigma_max', 1.0))
+                 R0=config.SIM_CFG.get('R0', 1e-17), sigma_max=config.SIM_CFG.get('sigma_max', 1.0),
+                 eig_solver=config.SIM_CFG.get('eig_solver', 'superlu'))
 
     return s, geom_params
 
