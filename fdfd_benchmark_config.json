@@ -29,6 +29,7 @@
         "max_gap_share": 0.8,
         "balance_penalty_steepness": 20.0,
         "averaging": "tensor",
+        "eig_solver": "pardiso",
         "materials_list": [
             {"name": "Silver (Ag)", "real": 0.1453, "imag": 11.3587},
             {"name": "Gold (Au)",   "real": 0.559,  "imag": 9.81},
