@@ -40,7 +40,7 @@ def _load_round_histories(df, out_dir):
     return convergence_data, fom_data, gamma_data, lp_data
 
 
-def generate_full_report(df, out_dir):
+def generate_full_report(df, out_dir, override_best_round=None):
     """
     Runs all post-benchmark analysis, plotting, and reporting from a results
     DataFrame (as saved to Benchmark_Detailed_Metrics.csv, which includes a
@@ -52,6 +52,17 @@ def generate_full_report(df, out_dir):
     (main(), below) and can also be called later to regenerate the full
     report from saved results alone (see fdfd_regenerate_report.py), since
     everything it needs (BestX, history.json) is persisted to disk per round.
+
+    override_best_round: optional {algorithm_name: round_num} -- forces
+    that algorithm's entry in Best_Designs_Matrix/the combined field plots
+    to come from that specific round instead of its lowest-Cost one (e.g.
+    when the lowest-Cost round turns out to be a degenerate mode by the
+    core/gap balance diagnostic -- see calculate_core_gap_balance). Only
+    affects which round represents that algorithm in the per-algorithm
+    comparison; rank_summary (Avg/Std Cost etc.) is computed from the full
+    df beforehand and is intentionally left untouched, since those stats
+    describe the algorithm's behavior across all its rounds, not just the
+    one chosen to represent it visually.
     """
     best_idx = df['Cost'].idxmin()
     best_cost = df.loc[best_idx, 'Cost']
@@ -113,6 +124,15 @@ def generate_full_report(df, out_dir):
     # 6. Per-Algorithm Best Designs: matrix + combined field/profile comparison
     print("\nAnalyzing best design per algorithm...")
     best_per_algo = df.loc[df.groupby('Algorithm')['Cost'].idxmin()]
+    if override_best_round:
+        for algo_name, round_num in override_best_round.items():
+            override_rows = df[(df['Algorithm'] == algo_name) & (df['Round'] == round_num)]
+            if override_rows.empty:
+                print(f"  Warning: override_best_round requested {algo_name} round {round_num}, "
+                      f"but no such row exists in df -- keeping its lowest-Cost round instead.")
+                continue
+            best_per_algo = best_per_algo[best_per_algo['Algorithm'] != algo_name]
+            best_per_algo = pd.concat([best_per_algo, override_rows.iloc[[0]]])
 
     matrix_rows = []
     field_entries = []
