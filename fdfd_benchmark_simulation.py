@@ -72,7 +72,7 @@ def calculate_power_confinement(Y_solver, *geom_params):
     """
     best_idx = 0
     best_metric = -1.0
-    best_res = (0.0, 0.0, False) # conf, metric, is_valid
+    best_res = (0.0, 0.0, False, 0.5) # conf, metric, is_valid, gap_share
 
     Dx, Dy = Y_solver.Dx, Y_solver.Dy
     x = np.linspace(Y_solver.xmin, Y_solver.xmin + Y_solver.Nx * Dx, Y_solver.Nx)
@@ -100,10 +100,19 @@ def calculate_power_confinement(Y_solver, *geom_params):
         # Lp=4.8um, on par with a bare metal-dielectric plasmonic mode, not
         # a hybrid one). A genuine hybrid mode should keep most of its
         # energy somewhere in the guiding stack (core+gap combined) rather
-        # than leaking into the cladding/substrate/background -- how that
-        # energy splits between core and gap is then left for the cost
-        # function's own Lp/gamma tradeoff to discover, instead of being
-        # dictated by the validity gate.
+        # than leaking into the cladding/substrate/background.
+        #
+        # UPDATE (mode-balance-validity-gate branch): the combined gate
+        # above stops the mode from draining into the cladding, but it does
+        # NOT stop it from draining almost entirely into the core instead --
+        # confirmed directly against a completed 11-algorithm sweep
+        # (Fiber_Opt_20260929_175740): 5 of 11 algorithms' lowest-Cost round
+        # converged to a mode with only 2.7%-8.1% of the waveguide's energy
+        # in the gap (the rest in the core), essentially a near-pure
+        # photonic mode that clears this gate cheaply without needing the
+        # plasmonic gap at all. min_gap_share/max_gap_share below now gate
+        # on that split too, instead of leaving it fully to the cost
+        # function's Lp/gamma tradeoff to discover on its own.
         mask_waveguide = mask_target | mask_core
 
     # A mode only counts as "valid" if the waveguide (core+gap combined)
@@ -117,6 +126,17 @@ def calculate_power_confinement(Y_solver, *geom_params):
     # more energy than everywhere else combined (conf > ~54.5% of total).
     min_confinement_margin = config.SIM_CFG.get('min_confinement_margin', 1.2)
 
+    # Balance gate (see the UPDATE comment above): gap_share = fraction of
+    # the *confined* (core+gap) energy that's in the gap rather than the
+    # core. 0.5 is a perfectly even split; a mode only counts as valid if
+    # gap_share falls inside [min_gap_share, max_gap_share] -- i.e. neither
+    # side holds essentially all the energy. Defaults (0.2, 0.8) were
+    # picked directly off the observed split in that sweep: the 5
+    # degenerate rounds clustered at 2.7%-8.1% and the balanced ones at
+    # 45%-66%, a wide gap with nothing near the boundary either way.
+    min_gap_share = config.SIM_CFG.get('min_gap_share', 0.2)
+    max_gap_share = config.SIM_CFG.get('max_gap_share', 0.8)
+
     # Iterate over all modes to find the best one
     for m in range(Y_solver.nmodes):
         try:
@@ -125,6 +145,10 @@ def calculate_power_confinement(Y_solver, *geom_params):
             if P_tot == 0 or np.isnan(P_tot): continue
 
             conf = np.sum(E_sq[mask_waveguide]) * Dx * Dy / P_tot
+            conf_core_m = np.sum(E_sq[mask_core]) * Dx * Dy / P_tot
+            conf_gap_m = np.sum(E_sq[mask_target]) * Dx * Dy / P_tot
+            balance_denom = conf_core_m + conf_gap_m
+            gap_share = conf_gap_m / balance_denom if balance_denom > 1e-12 else 0.5
 
             if True: # Rectangular Logic
                 conf_rest = 1.0 - conf
@@ -144,7 +168,8 @@ def calculate_power_confinement(Y_solver, *geom_params):
                 # letting downstream code silently report np.abs() of it as
                 # if it were ordinary loss.
                 is_physical = np.imag(Y_solver.neff_q[m]) >= 0
-                is_valid = is_physical and (conf > min_confinement_margin * conf_rest)
+                is_balanced = min_gap_share < gap_share < max_gap_share
+                is_valid = is_physical and (conf > min_confinement_margin * conf_rest) and is_balanced
                 metric = conf
                 selection_score = conf + (10.0 if is_valid else 0.0)
                 if not is_physical:
@@ -157,10 +182,10 @@ def calculate_power_confinement(Y_solver, *geom_params):
             if selection_score > best_metric:
                 best_metric = selection_score
                 best_idx = m
-                best_res = (conf, metric, is_valid)
+                best_res = (conf, metric, is_valid, gap_share)
         except: continue
 
-    return best_res[0], best_res[1], best_res[2], best_idx
+    return best_res[0], best_res[1], best_res[2], best_res[3], best_idx
 
 def calculate_core_gap_balance(Y_solver, best_mode, *geom_params):
     """
@@ -170,11 +195,16 @@ def calculate_core_gap_balance(Y_solver, best_mode, *geom_params):
     docstring/PHYSICS_METRICS.md Sec 5 -- the combined gate deliberately
     leaves this split unconstrained, since gating on the gap alone once
     collapsed the mode onto the pure-SPP branch (62.6%/19.2% gap/core,
-    Lp=4.8um) instead of a genuine hybrid one (37.5%/43.0%, Lp=782um). This
-    does not feed into the optimizer's cost function or validity gate at
-    all -- purely for reporting, after the fact, whether a given winning
-    design is a genuinely balanced hybrid mode or one that's degenerated
-    almost entirely to one side.
+    Lp=4.8um) instead of a genuine hybrid one (37.5%/43.0%, Lp=782um).
+
+    This standalone function itself is still not called by the optimizer's
+    cost function or validity gate -- it exists for reporting a finished
+    design's split after the fact (Best_Designs_Matrix.csv, the overall
+    winner's summary). On the mode-balance-validity-gate branch,
+    calculate_power_confinement now gates on an equivalent split computed
+    inline (not via this function, to avoid recomputing E_sq per mode), so
+    the split this reports and the split that gate enforces are the same
+    quantity, just computed in two places for two different purposes.
 
     Returns (conf_core, conf_gap, gap_share) -- the first two as fractions
     of total mode power (same convention as calculate_power_confinement's
@@ -212,7 +242,7 @@ def calculate_core_gap_balance(Y_solver, best_mode, *geom_params):
     gap_share = conf_gap / denom if denom > 1e-12 else 0.5
     return conf_core, conf_gap, gap_share
 
-def calc_confinement_penalty(conf):
+def calc_confinement_penalty(conf, gap_share=None):
     """
     Smooth (sigmoid) stand-in for the hard `if not is_valid: cost += 2000`
     step, for use in the optimizer's cost function only (the `is_valid`
@@ -226,12 +256,33 @@ def calc_confinement_penalty(conf):
     smoothly through the exact same threshold (conf > margin*(1-conf))
     instead, via a sigmoid centered on that boundary, so local search can
     follow a slope toward validity rather than hitting a wall.
+
+    gap_share (mode-balance-validity-gate branch): same smooth-ramp
+    treatment for calculate_power_confinement's balance gate
+    (min_gap_share < gap_share < max_gap_share). Two independent sigmoids,
+    one per boundary, so there's a slope pushing back toward the balanced
+    zone from either side; take the max rather than summing them since at
+    most one boundary is ever actually being violated at once. Pass None
+    (the default) to skip this entirely -- e.g. for a caller that hasn't
+    computed gap_share, or to isolate the confinement gate's own effect.
     """
     margin = config.SIM_CFG.get('min_confinement_margin', 1.2)
     steepness = config.SIM_CFG.get('confinement_penalty_steepness', 20.0)
     slack = conf - margin * (1.0 - conf)
     gate = expit(-steepness * slack)
-    return 2000.0 * gate
+    penalty = 2000.0 * gate
+
+    if gap_share is not None:
+        min_gap_share = config.SIM_CFG.get('min_gap_share', 0.2)
+        max_gap_share = config.SIM_CFG.get('max_gap_share', 0.8)
+        balance_steepness = config.SIM_CFG.get('balance_penalty_steepness', 20.0)
+        low_slack = gap_share - min_gap_share
+        high_slack = max_gap_share - gap_share
+        low_gate = expit(-balance_steepness * low_slack)
+        high_gate = expit(-balance_steepness * high_slack)
+        penalty += 2000.0 * max(low_gate, high_gate)
+
+    return penalty
 
 def calculate_gvd(x_norm, center_lambda_um):
     """Calculates Group Velocity Dispersion (GVD) in ps/(nm*km)."""
