@@ -142,7 +142,11 @@ def generate_full_report(df, out_dir):
             'Cost': algo_cost, 'neff_real': algo_neff_real, 'neff_imag': algo_neff_imag,
             'Loss_dB_per_m': algo_loss_db, 'Prop_Length_um': algo_prop_dist,
             'Gamma': algo_gamma, 'Aeff_um2': algo_aeff,
-            'FOM': algo_gamma * algo_prop_dist, 'Mode_Valid': algo_valid,
+            # algo_prop_dist is in um, algo_gamma in 1/(W*m): FOM = Gamma*Lp
+            # needs Lp in meters, same *1e-6 as generate_final_report's FOM
+            # line and both _core objective functions -- missing it here
+            # made every Best_Designs_Matrix FOM column 1e6x too large.
+            'FOM': algo_gamma * algo_prop_dist * 1e-6, 'Mode_Valid': algo_valid,
         })
         matrix_rows.append(matrix_row)
 
