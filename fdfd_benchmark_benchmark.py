@@ -74,7 +74,7 @@ def generate_full_report(df, out_dir, override_best_round=None):
     win_solver, radii = simulation.get_solver_instance(best_x_norm)
     win_solver.solve()
 
-    conf, _, is_valid, best_mode = simulation.calculate_power_confinement(win_solver, *radii)
+    conf, _, is_valid, _, best_mode = simulation.calculate_power_confinement(win_solver, *radii)
     # Diagnostic only (see calculate_core_gap_balance's docstring) -- how
     # much of the confined energy sits in the Si core vs. the plasmonic
     # gap, as opposed to just the combined core+gap number `conf` is. Does
@@ -151,7 +151,7 @@ def generate_full_report(df, out_dir, override_best_round=None):
 
         algo_solver, algo_radii = simulation.get_solver_instance(algo_x_norm)
         algo_solver.solve()
-        _, _, algo_valid, algo_mode = simulation.calculate_power_confinement(algo_solver, *algo_radii)
+        _, _, algo_valid, _, algo_mode = simulation.calculate_power_confinement(algo_solver, *algo_radii)
         algo_conf_core, algo_conf_gap, algo_gap_share = simulation.calculate_core_gap_balance(algo_solver, algo_mode, *algo_radii)
         algo_neff_real = np.real(algo_solver.neff_q[algo_mode])
         algo_neff_imag = np.abs(np.imag(algo_solver.neff_q[algo_mode]))

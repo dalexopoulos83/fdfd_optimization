@@ -25,6 +25,9 @@
         "sigma_max": 1.0,
         "min_confinement_margin": 1.2,
         "confinement_penalty_steepness": 20.0,
+        "min_gap_share": 0.2,
+        "max_gap_share": 0.8,
+        "balance_penalty_steepness": 20.0,
         "averaging": "tensor",
         "materials_list": [
             {"name": "Silver (Ag)", "real": 0.1453, "imag": 11.3587},
