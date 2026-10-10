@@ -162,6 +162,56 @@ def calculate_power_confinement(Y_solver, *geom_params):
 
     return best_res[0], best_res[1], best_res[2], best_idx
 
+def calculate_core_gap_balance(Y_solver, best_mode, *geom_params):
+    """
+    Diagnostic-only: how a mode's confined power actually splits between the
+    photonic Si core and the plasmonic spacer/gap, as opposed to the combined
+    core+gap number calculate_power_confinement reports and gates on. See its
+    docstring/PHYSICS_METRICS.md Sec 5 -- the combined gate deliberately
+    leaves this split unconstrained, since gating on the gap alone once
+    collapsed the mode onto the pure-SPP branch (62.6%/19.2% gap/core,
+    Lp=4.8um) instead of a genuine hybrid one (37.5%/43.0%, Lp=782um). This
+    does not feed into the optimizer's cost function or validity gate at
+    all -- purely for reporting, after the fact, whether a given winning
+    design is a genuinely balanced hybrid mode or one that's degenerated
+    almost entirely to one side.
+
+    Returns (conf_core, conf_gap, gap_share) -- the first two as fractions
+    of total mode power (same convention as calculate_power_confinement's
+    `conf`, and as already used in PHYSICS_METRICS.md); gap_share =
+    conf_gap / (conf_core + conf_gap) is 0.5 for a perfectly even split,
+    and near 0 or 1 when the waveguide's confined energy is overwhelmingly
+    in the core or the gap respectively.
+    """
+    Dx, Dy = Y_solver.Dx, Y_solver.Dy
+    x = np.linspace(Y_solver.xmin, Y_solver.xmin + Y_solver.Nx * Dx, Y_solver.Nx)
+    y = np.linspace(Y_solver.ymin, Y_solver.ymin + Y_solver.Ny * Dy, Y_solver.Ny)
+
+    if config.STRUCT_TYPE != 'rectangular':
+        return 0.0, 0.0, 0.5
+
+    w_wg, h_si, h_spacer, h_metal = geom_params
+    X, Y = np.meshgrid(x, y, indexing='ij')
+
+    y_s_min = 0.0 + h_si
+    y_s_max = y_s_min + h_spacer
+    x_min = -w_wg / 2.0
+    x_max = w_wg / 2.0
+
+    mask_target = (X >= x_min) & (X <= x_max) & (Y >= y_s_min) & (Y <= y_s_max)
+    mask_core = (X >= x_min) & (X <= x_max) & (Y >= 0) & (Y <= h_si)
+
+    E_sq = np.abs(Y_solver.norm_e_calc[best_mode, :, :]) ** 2
+    P_tot = np.sum(E_sq) * Dx * Dy
+    if P_tot == 0 or np.isnan(P_tot):
+        return 0.0, 0.0, 0.5
+
+    conf_core = np.sum(E_sq[mask_core]) * Dx * Dy / P_tot
+    conf_gap = np.sum(E_sq[mask_target]) * Dx * Dy / P_tot
+    denom = conf_core + conf_gap
+    gap_share = conf_gap / denom if denom > 1e-12 else 0.5
+    return conf_core, conf_gap, gap_share
+
 def calc_confinement_penalty(conf):
     """
     Smooth (sigmoid) stand-in for the hard `if not is_valid: cost += 2000`

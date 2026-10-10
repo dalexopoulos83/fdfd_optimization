@@ -211,7 +211,8 @@ def render_best_designs_matrix(matrix_df, out_dir, filename="Best_Designs_Matrix
     plt.show()
     plt.close(fig)
 
-def generate_final_report(path, best_cost, best_phys, neff_real, neff_imag, loss_db, sens, yield_val, rank_df, is_valid, best_algo, prop_dist, gvd, gamma, k0, beta, aeff):
+def generate_final_report(path, best_cost, best_phys, neff_real, neff_imag, loss_db, sens, yield_val, rank_df, is_valid, best_algo, prop_dist, gvd, gamma, k0, beta, aeff,
+                           conf_core=None, conf_gap=None, gap_share=None):
     """Prints results to console and saves a summary file."""
     report_content = [
         "\n" + "="*65,
@@ -236,9 +237,20 @@ def generate_final_report(path, best_cost, best_phys, neff_real, neff_imag, loss
         f"    - FIGURE OF MERIT (FOM):   {gamma * prop_dist * 1e-6:.4f} 1/W",
         f"    - GVD (Dispersion):        {gvd:.4f} ps/(nm.km)",
         f"    - Predicted Fab Yield:     {yield_val:.2f}%",
+    ]
+    if gap_share is not None:
+        # Diagnostic only (calculate_core_gap_balance) -- not a validity
+        # gate, not used by the optimizer's cost function. Flags whether
+        # the winning mode is a genuinely balanced hybrid mode or one
+        # that's degenerated almost entirely to the core or the gap; see
+        # PHYSICS_METRICS.md Sec 5 for why that split matters physically.
+        report_content.append(
+            f"    - Core/Gap Confinement:    {conf_core*100:.1f}% / {conf_gap*100:.1f}% "
+            f"(gap share {gap_share*100:.1f}%)")
+    report_content.extend([
         "-" * 65,
         f"[2] WINNING GEOMETRY (Physical Units)",
-    ]
+    ])
     for name, val in best_phys.items():
         report_content.append(f"    - {name.ljust(18)}: {val:.4f}")
     

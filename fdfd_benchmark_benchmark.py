@@ -64,6 +64,11 @@ def generate_full_report(df, out_dir):
     win_solver.solve()
 
     conf, _, is_valid, best_mode = simulation.calculate_power_confinement(win_solver, *radii)
+    # Diagnostic only (see calculate_core_gap_balance's docstring) -- how
+    # much of the confined energy sits in the Si core vs. the plasmonic
+    # gap, as opposed to just the combined core+gap number `conf` is. Does
+    # not affect mode selection, validity, or the optimizer's cost at all.
+    conf_core, conf_gap, gap_share = simulation.calculate_core_gap_balance(win_solver, best_mode, *radii)
     neff_real = np.real(win_solver.neff_q[best_mode])
     neff_imag = np.abs(np.imag(win_solver.neff_q[best_mode]))
     loss_db = analysis.calculate_db_loss(neff_imag, config.SIM_CFG['wavelength'])
@@ -96,7 +101,8 @@ def generate_full_report(df, out_dir):
     # Generate Final Report (Console + File)
     report_path = os.path.join(out_dir, "Optimization_Summary.txt")
     analysis.generate_final_report(report_path, best_cost, dict(zip(config.PARAM_NAMES, simulation.denormalize(best_x_norm))),
-                                  neff_real, neff_imag, loss_db, sens_dict, yield_pct, rank_summary, is_valid, best_algo, prop_dist, gvd, gamma, k0, beta, aeff)
+                                  neff_real, neff_imag, loss_db, sens_dict, yield_pct, rank_summary, is_valid, best_algo, prop_dist, gvd, gamma, k0, beta, aeff,
+                                  conf_core=conf_core, conf_gap=conf_gap, gap_share=gap_share)
 
     # Plot the fields of the winning design
     print("Generating final field plots...")
@@ -126,6 +132,7 @@ def generate_full_report(df, out_dir):
         algo_solver, algo_radii = simulation.get_solver_instance(algo_x_norm)
         algo_solver.solve()
         _, _, algo_valid, algo_mode = simulation.calculate_power_confinement(algo_solver, *algo_radii)
+        algo_conf_core, algo_conf_gap, algo_gap_share = simulation.calculate_core_gap_balance(algo_solver, algo_mode, *algo_radii)
         algo_neff_real = np.real(algo_solver.neff_q[algo_mode])
         algo_neff_imag = np.abs(np.imag(algo_solver.neff_q[algo_mode]))
         algo_loss_db = analysis.calculate_db_loss(algo_neff_imag, config.SIM_CFG['wavelength'])
@@ -147,6 +154,13 @@ def generate_full_report(df, out_dir):
             # line and both _core objective functions -- missing it here
             # made every Best_Designs_Matrix FOM column 1e6x too large.
             'FOM': algo_gamma * algo_prop_dist * 1e-6, 'Mode_Valid': algo_valid,
+            # Diagnostic only (calculate_core_gap_balance) -- how the mode's
+            # confined energy splits between the Si core and the plasmonic
+            # gap. Not a validity gate and doesn't affect the optimizer's
+            # cost; flags a design that's degenerated to one side even
+            # though it passed the combined core+gap confinement gate.
+            'Conf_Core_pct': algo_conf_core * 100, 'Conf_Gap_pct': algo_conf_gap * 100,
+            'Gap_Share_pct': algo_gap_share * 100,
         })
         matrix_rows.append(matrix_row)
 
