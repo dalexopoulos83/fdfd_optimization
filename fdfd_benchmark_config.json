@@ -24,10 +24,10 @@
         "R0": 1e-17,
         "sigma_max": 1.0,
         "min_confinement_margin": 1.2,
-        "confinement_penalty_steepness": 20.0,
+        "confinement_penalty_steepness": 100.0,
         "min_gap_share": 0.2,
         "max_gap_share": 0.8,
-        "balance_penalty_steepness": 20.0,
+        "balance_penalty_steepness": 100.0,
         "averaging": "tensor",
         "eig_solver": "pardiso",
         "materials_list": [

@@ -38,22 +38,27 @@ def run_tolerance_study(best_x_norm, n_samples=30):
     """Estimates fabrication yield by adding noise to the best parameters.
     The noisy samples are evaluated in one parallel batch.
 
-    Cost is more-negative-is-better here (see eq. C in the paper), so a
-    "25% degradation tolerance" threshold must be 0.75x the (negative)
-    base_cost -- i.e. allow the cost to shrink toward zero by up to 25% --
-    not 1.25x. The previous `1.25 *` threshold was *more* negative than
-    base_cost, so it required a noisy sample to spontaneously beat the
-    globally-optimized design by 25% to "pass": empirically this produced a
-    0% yield on every design regardless of actual robustness (verified: a
-    test case with noisy costs spanning -2.63 to -1.66 against a -2.34
-    base scored 0% under the old threshold and a sensible 90% under this
-    one).
+    A sample passes if it keeps at least 75% of the nominal design's FOM
+    (gamma * Lp) and is not caught by the validity penalty.
+
+    The criterion used to be a fraction of the cost, which only works for
+    one sign of cost: `1.25 * base_cost` failed every sample of a negative
+    cost, and its `0.75 * base_cost` replacement failed every sample once
+    the penalty tail made the cost positive (Fiber_Opt_20261011_113927:
+    base 2.22, threshold 1.66, yield 0%). A percentage of a log-scale cost
+    with a penalty offset has no physical meaning anyway; a percentage of
+    the FOM does, and is the quantity the paper reports.
     """
-    base_cost = objectives.objective_core_logic(best_x_norm)
-    threshold = base_cost * 0.75
+    _, base_fom, _, _ = objectives._evaluate_pure(best_x_norm)
+    fom_threshold = 0.75 * base_fom
     samples = np.array([np.clip(best_x_norm + np.random.normal(0, 0.02, len(config.PARAM_NAMES)), 0, 1) for _ in range(n_samples)])
     noisy_costs = objectives.evaluate_batch(samples)
-    return (sum(1 for c in noisy_costs if c < threshold) / n_samples) * 100
+    # evaluate_batch appends each sample's FOM to fom_history in order.
+    noisy_foms = objectives.fom_history[-n_samples:]
+    # The validity penalty is 1000 exactly at a gate boundary; anything near
+    # that is an invalid mode whose FOM shouldn't count.
+    passed = sum(1 for c, f in zip(noisy_costs, noisy_foms) if c < 100 and f >= fom_threshold)
+    return (passed / n_samples) * 100
 
 def plot_convergence(convergence_data, out_dir, filename="Convergence_Plot.pdf", max_evals=None):
     """Generates a plot of the average optimization convergence for each algorithm."""
