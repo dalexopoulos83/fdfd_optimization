@@ -266,9 +266,21 @@ def calc_confinement_penalty(conf, gap_share=None):
     most one boundary is ever actually being violated at once. Pass None
     (the default) to skip this entirely -- e.g. for a caller that hasn't
     computed gap_share, or to isolate the confinement gate's own effect.
+
+    Steepness must be high enough that the penalty is ~0 well inside the
+    valid region, otherwise its sigmoid tail leaks into the cost of every
+    valid design. The original steepness of 20 left ~5 cost units of
+    balance penalty even at the ideal gap_share = 0.5 (2000*expit(-20*0.3)),
+    rising to ~13 at 0.45 -- an order of magnitude more than the
+    -0.5*log10(Lp) - 0.5*log10(gamma) FOM term varies across good designs.
+    The optimizers were therefore effectively maximizing balance (every
+    winner of Fiber_Opt_20261011_113927 sat at gap_share 49.9-50.2%) rather
+    than FOM, the cost was positive, and the cost ranking disagreed with the
+    FOM ranking. At 100 the penalty is < 1e-9 at 0.3 from a boundary and
+    < 0.1 at 0.1 from it, while still ramping over ~0.02 rather than a step.
     """
     margin = config.SIM_CFG.get('min_confinement_margin', 1.2)
-    steepness = config.SIM_CFG.get('confinement_penalty_steepness', 20.0)
+    steepness = config.SIM_CFG.get('confinement_penalty_steepness', 100.0)
     slack = conf - margin * (1.0 - conf)
     gate = expit(-steepness * slack)
     penalty = 2000.0 * gate
@@ -276,7 +288,7 @@ def calc_confinement_penalty(conf, gap_share=None):
     if gap_share is not None:
         min_gap_share = config.SIM_CFG.get('min_gap_share', 0.2)
         max_gap_share = config.SIM_CFG.get('max_gap_share', 0.8)
-        balance_steepness = config.SIM_CFG.get('balance_penalty_steepness', 20.0)
+        balance_steepness = config.SIM_CFG.get('balance_penalty_steepness', 100.0)
         low_slack = gap_share - min_gap_share
         high_slack = max_gap_share - gap_share
         low_gate = expit(-balance_steepness * low_slack)
