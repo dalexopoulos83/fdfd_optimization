@@ -138,6 +138,29 @@ def calculate_power_confinement(Y_solver, *geom_params):
     min_gap_share = config.SIM_CFG.get('min_gap_share', 0.2)
     max_gap_share = config.SIM_CFG.get('max_gap_share', 0.8)
 
+    # Near-cutoff gate: the two gates above bound how the *confined*
+    # (core+gap) energy is split, but say nothing about where the
+    # remaining fraction goes. Confirmed directly against a completed
+    # 11-algorithm sweep (Fiber_Opt_20261024_145509): 3 of 11 algorithms'
+    # winning rounds (Bayesian-GP, Bayesian-RF, Dual-Anneal) cleared both
+    # gates above yet showed a visibly different field profile -- a
+    # second, comparable-height peak deep in the SiO2 substrate instead of
+    # a short decaying tail, i.e. a weakly-guided mode sitting close to
+    # its cutoff rather than a tightly-bound hybrid mode. The raw
+    # substrate-energy fraction doesn't separate the two groups cleanly
+    # (6.5%-12.3% in both, since a fixed-size simulation box truncates the
+    # long evanescent tail of a near-cutoff mode and understates it), but
+    # Re(neff) does: the 3 bad rounds sat at 1.91-2.13, the other 8 at
+    # 2.37-2.64, a clean gap. This is the standard normalized-frequency
+    # cutoff criterion for a dielectric waveguide (neff -> n_clad at
+    # cutoff, -> n_core for a tightly-bound mode) -- and unlike the energy
+    # fraction, it doesn't depend on how big the simulation box is.
+    # min_neff_above_clad_margin=1.5 sets the threshold at 1.5*n_sio2 =
+    # 2.166, which falls in the gap between the two groups above.
+    n_sio2_cutoff = 1.444
+    min_neff_above_clad_margin = config.SIM_CFG.get('min_neff_above_clad_margin', 1.5)
+    min_neff_real = n_sio2_cutoff * min_neff_above_clad_margin
+
     # Iterate over all modes to find the best one
     for m in range(Y_solver.nmodes):
         try:
@@ -170,7 +193,8 @@ def calculate_power_confinement(Y_solver, *geom_params):
                 # if it were ordinary loss.
                 is_physical = np.imag(Y_solver.neff_q[m]) >= 0
                 is_balanced = min_gap_share < gap_share < max_gap_share
-                is_valid = is_physical and (conf > min_confinement_margin * conf_rest) and is_balanced
+                is_above_cutoff = np.real(Y_solver.neff_q[m]) > min_neff_real
+                is_valid = is_physical and (conf > min_confinement_margin * conf_rest) and is_balanced and is_above_cutoff
                 metric = conf
                 selection_score = conf + (10.0 if is_valid else 0.0)
                 if not is_physical:
@@ -243,7 +267,7 @@ def calculate_core_gap_balance(Y_solver, best_mode, *geom_params):
     gap_share = conf_gap / denom if denom > 1e-12 else 0.5
     return conf_core, conf_gap, gap_share
 
-def calc_confinement_penalty(conf, gap_share=None):
+def calc_confinement_penalty(conf, gap_share=None, neff_real=None):
     """
     Smooth (sigmoid) stand-in for the hard `if not is_valid: cost += 2000`
     step, for use in the optimizer's cost function only (the `is_valid`
@@ -266,6 +290,13 @@ def calc_confinement_penalty(conf, gap_share=None):
     most one boundary is ever actually being violated at once. Pass None
     (the default) to skip this entirely -- e.g. for a caller that hasn't
     computed gap_share, or to isolate the confinement gate's own effect.
+
+    neff_real (near-cutoff-mode-gate branch): same smooth-ramp treatment
+    for calculate_power_confinement's near-cutoff gate (neff_real >
+    min_neff_above_clad_margin * n_sio2). See that gate's comment for why
+    it exists -- it rejects weakly-guided modes that clear the two gates
+    above by sitting close to cutoff instead of being tightly bound. Pass
+    None (the default) to skip this entirely.
 
     Steepness must be high enough that the penalty is ~0 well inside the
     valid region, otherwise its sigmoid tail leaks into the cost of every
@@ -294,6 +325,13 @@ def calc_confinement_penalty(conf, gap_share=None):
         low_gate = expit(-balance_steepness * low_slack)
         high_gate = expit(-balance_steepness * high_slack)
         penalty += 2000.0 * max(low_gate, high_gate)
+
+    if neff_real is not None:
+        n_sio2_cutoff = 1.444
+        min_neff_above_clad_margin = config.SIM_CFG.get('min_neff_above_clad_margin', 1.5)
+        cutoff_steepness = config.SIM_CFG.get('cutoff_penalty_steepness', 100.0)
+        cutoff_slack = neff_real - n_sio2_cutoff * min_neff_above_clad_margin
+        penalty += 2000.0 * expit(-cutoff_steepness * cutoff_slack)
 
     return penalty
 
