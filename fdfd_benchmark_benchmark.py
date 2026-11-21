@@ -40,7 +40,7 @@ def _load_round_histories(df, out_dir):
     return convergence_data, fom_data, gamma_data, lp_data
 
 
-def generate_full_report(df, out_dir, override_best_round=None):
+def generate_full_report(df, out_dir, override_best_round=None, override_winner_idx=None):
     """
     Runs all post-benchmark analysis, plotting, and reporting from a results
     DataFrame (as saved to Benchmark_Detailed_Metrics.csv, which includes a
@@ -63,8 +63,19 @@ def generate_full_report(df, out_dir, override_best_round=None):
     df beforehand and is intentionally left untouched, since those stats
     describe the algorithm's behavior across all its rounds, not just the
     one chosen to represent it visually.
+
+    override_winner_idx: optional df row index -- forces the single
+    overall "winner" (Optimization_Summary.txt headline, FieldPlot_*, GVD,
+    sensitivity/tolerance study) to come from that row instead of
+    df['Cost'].idxmin(). Same rationale as override_best_round: the raw
+    global min-cost row can be an invalid design under a validity gate
+    added after the run (e.g. the near-cutoff-mode gate -- see
+    calculate_power_confinement), and re-solving every row to find the
+    best *valid* one here would be far too slow for routine report
+    regeneration, so the caller is expected to have done that check
+    externally and pass the resulting row index in.
     """
-    best_idx = df['Cost'].idxmin()
+    best_idx = override_winner_idx if override_winner_idx is not None else df['Cost'].idxmin()
     best_cost = df.loc[best_idx, 'Cost']
     best_algo = df.loc[best_idx, 'Algorithm']
     best_x_norm = np.array(json.loads(df.loc[best_idx, 'BestX']))

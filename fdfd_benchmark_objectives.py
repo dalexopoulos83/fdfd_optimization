@@ -44,8 +44,8 @@ def _standard_core(x_norm):
 
         cost = (weights['W_L'] * np.imag(s.neff_q[best_mode]) * 1e4) - (weights['W_P'] * p_metric)
 
-        # Smooth penalty for low-confinement/unbalanced modes (see calc_confinement_penalty)
-        cost += simulation.calc_confinement_penalty(conf, gap_share)
+        # Smooth penalty for low-confinement/unbalanced/near-cutoff modes (see calc_confinement_penalty)
+        cost += simulation.calc_confinement_penalty(conf, gap_share, np.real(s.neff_q[best_mode]))
 
         cost = 1e6 if np.isnan(cost) else cost
 
@@ -104,6 +104,7 @@ def _nonlinear_core(x_norm):
         prop_dist = config.SIM_CFG['wavelength'] / (4 * np.pi * neff_imag) if neff_imag > 1e-12 else 0.0
 
         gamma = simulation.calculate_gamma_vectorial(s, best_mode, radii, config.SIM_CFG['wavelength'])
+        neff_real = np.real(s.neff_q[best_mode])
 
         # Weights
         weights = config.OPT_CFG.get('weights_nonlinear', {'W_Prop': 0.5, 'W_Gamma': 0.5})
@@ -119,8 +120,8 @@ def _nonlinear_core(x_norm):
         score_g = np.log10(gamma + LOG_EPSILON)
         cost = -1.0 * (w_p * score_p + w_g * score_g)
 
-        # Smooth penalty for low-confinement/unbalanced modes (see calc_confinement_penalty)
-        cost += simulation.calc_confinement_penalty(conf, gap_share)
+        # Smooth penalty for low-confinement/unbalanced/near-cutoff modes (see calc_confinement_penalty)
+        cost += simulation.calc_confinement_penalty(conf, gap_share, neff_real)
 
         cost = 1e6 if np.isnan(cost) else cost
 

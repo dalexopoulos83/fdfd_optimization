@@ -28,6 +28,8 @@
         "min_gap_share": 0.2,
         "max_gap_share": 0.8,
         "balance_penalty_steepness": 100.0,
+        "min_neff_above_clad_margin": 1.5,
+        "cutoff_penalty_steepness": 100.0,
         "averaging": "tensor",
         "eig_solver": "pardiso",
         "materials_list": [
